@@ -1346,139 +1346,261 @@ export default function App() {
           </>
         )}
 
-      {/* ==================== RECEPTION & CUSTOMER DESK (NO QR) ==================== */}
-      {user && activeCafe && activeTab === 'reception' && (
-        <div className="grid-2">
-          {/* Left: Register New Guest at Counter */}
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.05rem' }}>New Customer Entry (Counter / Physical Card)</h2>
-              <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
-                Enter customer details once at reception—no QR scanning required
-              </p>
+      {/* ==================== CAFE OWNER: RECEPTION & CUSTOMERS (NO QR) ==================== */}
+      {user && activeCafe && activeTab === 'reception' && (() => {
+        const todayStr = new Date().toDateString();
+        const todaysVisits = cafeCustomers
+          .filter((c) => new Date(c.lastVisitAt || c.createdAt).toDateString() === todayStr)
+          .sort((a, b) => (b.lastVisitAt || b.createdAt).localeCompare(a.lastVisitAt || a.createdAt));
+
+        function getLastBill(cust: Customer): number {
+          const latestMsg = cafeMessages.find(
+            (m) => m.customerId === cust.id && m.triggerType === 'verification'
+          );
+          if (latestMsg) {
+            const match = latestMsg.body.match(/₹([0-9,]+)/);
+            if (match) return Number(match[1].replace(/,/g, ''));
+          }
+          return cust.totalSpentInr;
+        }
+
+        return (
+          <>
+            <div className="agency-hero">
+              <div>
+                <h1 className="lp-serif">Welcome in, one customer at a time.</h1>
+                <p>
+                  Add a new customer at the counter or find a returning one, then log the visit and the bill in one step.
+                </p>
+              </div>
             </div>
 
-            <form onSubmit={handleRegisterCustomerAtCounter} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div className="field-group cols-2">
+            <div className="grid-2">
+              {/* Left: New Customer */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
-                  <label className="field-label" htmlFor="custName">Customer Name</label>
-                  <input id="custName" type="text" required maxLength={80} placeholder="e.g. Ananya Sharma" value={custName} onChange={(e) => setCustName(e.target.value)} />
+                  <h2 className="lp-serif" style={{ margin: 0, fontSize: '1.55rem', lineHeight: 1.1 }}>New customer</h2>
+                  <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+                    Enter the customer&apos;s details at the counter. Each visit is logged as they pay.
+                  </p>
                 </div>
-                <div>
-                  <label className="field-label" htmlFor="custPhone">WhatsApp Number (10 digits)</label>
-                  <input id="custPhone" type="tel" required maxLength={10} placeholder="9876543210" value={custPhone} onChange={(e) => setCustPhone(e.target.value.replace(/\D/g, ''))} />
-                </div>
+
+                <form onSubmit={handleRegisterCustomerAtCounter} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div>
+                    <label className="field-label" htmlFor="custName">Customer name</label>
+                    <input
+                      id="custName"
+                      type="text"
+                      required
+                      maxLength={80}
+                      placeholder="e.g. Ananya Sharma"
+                      value={custName}
+                      onChange={(e) => setCustName(e.target.value)}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="field-label" htmlFor="custPhone">WhatsApp number (10 digits)</label>
+                    <input
+                      id="custPhone"
+                      type="tel"
+                      required
+                      maxLength={10}
+                      placeholder="9876543210"
+                      value={custPhone}
+                      onChange={(e) => setCustPhone(e.target.value.replace(/\D/g, ''))}
+                    />
+                  </div>
+
+                  <div className="field-group cols-2">
+                    <div>
+                      <label className="field-label" htmlFor="custDob">Birthday</label>
+                      <input
+                        id="custDob"
+                        type="date"
+                        required
+                        value={custDob}
+                        onChange={(e) => setCustDob(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="firstBillInput">Bill amount (&#8377;)</label>
+                      <input
+                        id="firstBillInput"
+                        type="number"
+                        min={0}
+                        step={10}
+                        value={firstBillInput}
+                        onChange={(e) => setFirstBillInput(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="field-label" htmlFor="cardIdInput">Physical card ID (optional)</label>
+                    <input
+                      id="cardIdInput"
+                      type="text"
+                      maxLength={4}
+                      placeholder="Auto-generated 4-digit ID"
+                      value={cardIdInput}
+                      onChange={(e) => setCardIdInput(e.target.value.replace(/\D/g, ''))}
+                    />
+                  </div>
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={custOptIn}
+                      onChange={(e) => setCustOptIn(e.target.checked)}
+                      style={{ accentColor: 'var(--accent)', width: '16px', height: '16px' }}
+                    />
+                    Customer opted in for WhatsApp birthday and discount offers
+                  </label>
+
+                  <button type="submit" className="btn btn-primary" disabled={busy || isCafePaused}>
+                    {busy ? 'Saving...' : 'Save customer & log visit #1'}
+                  </button>
+                </form>
               </div>
 
-              <div className="field-group cols-3">
+              {/* Right: Returning Customer */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', alignSelf: 'start' }}>
                 <div>
-                  <label className="field-label" htmlFor="custDob">Birthdate</label>
-                  <input id="custDob" type="date" required value={custDob} onChange={(e) => setCustDob(e.target.value)} />
+                  <h2 className="lp-serif" style={{ margin: 0, fontSize: '1.55rem', lineHeight: 1.1 }}>Returning customer</h2>
+                  <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+                    Type their 4-digit card ID or phone number, or tap a name below.
+                  </p>
                 </div>
-                <div>
-                  <label className="field-label" htmlFor="cardIdInput">Physical Card ID (optional)</label>
-                  <input id="cardIdInput" type="text" maxLength={4} placeholder="Auto 4-digit" value={cardIdInput} onChange={(e) => setCardIdInput(e.target.value.replace(/\D/g, ''))} />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="firstBillInput">Bill Amount (&#8377;)</label>
-                  <input id="firstBillInput" type="number" min={0} step={10} value={firstBillInput} onChange={(e) => setFirstBillInput(e.target.value)} />
-                </div>
+
+                <form onSubmit={handleLookupCustomer} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="Card ID (e.g. 8989) or phone number"
+                    value={lookupQuery}
+                    onChange={(e) => setLookupQuery(e.target.value)}
+                    style={{ flex: '1 1 200px' }}
+                  />
+                  <button type="submit" className="btn btn-secondary">
+                    Find
+                  </button>
+                </form>
+
+                {cafeCustomers.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px' }}>
+                    {cafeCustomers.slice(0, 6).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ borderRadius: '999px' }}
+                        onClick={() => {
+                          setActiveCustomerId(c.id);
+                          setLookupQuery(c.loyaltyId);
+                        }}
+                      >
+                        <strong>{c.name.split(' ')[0]}</strong>{' '}
+                        <span className="muted tabular">(#{c.loyaltyId} &bull; {c.visits}v)</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {activeCustomer && (
+                  <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '4px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <strong style={{ fontSize: '1.02rem' }}>{activeCustomer.name}</strong>
+                          <span className="badge badge-accent">{getSegment(activeCustomer).label}</span>
+                        </div>
+                        <div className="muted tabular" style={{ fontSize: '0.78rem', marginTop: '3px' }}>
+                          Card ID: <strong style={{ color: 'var(--ink)' }}>#{activeCustomer.loyaltyId}</strong> &bull; {maskPhone(activeCustomer.phone)} &bull; Visits:{' '}
+                          <strong style={{ color: 'var(--ink)' }}>{activeCustomer.visits}</strong>
+                        </div>
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        <div className="muted" style={{ fontSize: '0.72rem' }}>Total Spend</div>
+                        <strong className="tabular">&#8377;{activeCustomer.totalSpentInr.toLocaleString('en-IN')}</strong>
+                      </div>
+                    </div>
+
+                    <div className="record-row" style={{ fontSize: '0.8rem' }}>
+                      <span>
+                        <strong>Active Offer: </strong>
+                        <span className="muted">{activeCustomer.activeOffer}</span>
+                      </span>
+                    </div>
+
+                    <div className="field-group cols-3" style={{ alignItems: 'end' }}>
+                      <div>
+                        <label className="field-label" htmlFor="visitBillAmount">Bill amount (&#8377;)</label>
+                        <input id="visitBillAmount" type="number" min={0} step={10} value={visitBillAmount} onChange={(e) => setVisitBillAmount(e.target.value)} />
+                      </div>
+                      <button type="button" className="btn btn-secondary" disabled={busy || isCafePaused} onClick={() => handleLogRepeatVisit(false)}>
+                        Add Visit (+1)
+                      </button>
+                      <button type="button" className="btn btn-primary" disabled={busy || isCafePaused} onClick={() => handleLogRepeatVisit(true)}>
+                        Add Visit + Redeem
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem', cursor: 'pointer' }}>
-                <input type="checkbox" checked={custOptIn} onChange={(e) => setCustOptIn(e.target.checked)} />
-                Customer opted in for WhatsApp birthday &amp; discount offers
-              </label>
-
-              <button type="submit" className="btn btn-primary" disabled={busy || isCafePaused}>
-                {busy ? 'Saving...' : 'Save Customer & Log Visit #1'}
-              </button>
-            </form>
-          </div>
-
-          {/* Right: Returning Visit Logger */}
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Returning Customer — Log Visit</h2>
-              <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
-                Enter their 4-digit Card ID or phone number when they return
-              </p>
             </div>
 
-            <form onSubmit={handleLookupCustomer} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <input
-                type="text"
-                placeholder="Type 4-digit Card ID (e.g. 4829) or phone..."
-                value={lookupQuery}
-                onChange={(e) => setLookupQuery(e.target.value)}
-                style={{ flex: '1 1 200px', fontWeight: 600 }}
-              />
-              <button type="submit" className="btn btn-primary">
-                Find
-              </button>
-            </form>
-
-            {cafeCustomers.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                {cafeCustomers.slice(0, 6).map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setActiveCustomerId(c.id);
-                      setLookupQuery(c.loyaltyId);
-                    }}
-                  >
-                    {c.name.split(' ')[0]} (#{c.loyaltyId} &bull; {c.visits}v)
-                  </button>
-                ))}
+            {/* Bottom Full-Width Card: Today's Visits */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <h2 className="lp-serif" style={{ margin: 0, fontSize: '1.5rem', lineHeight: 1.1 }}>Today&apos;s visits</h2>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+                  Every visit logged at this counter.
+                </p>
               </div>
-            )}
 
-            {!activeCustomer ? (
-              <div className="subcard muted" style={{ textAlign: 'center', padding: '24px 12px', fontSize: '0.82rem' }}>
-                Search by Card ID or select a customer pill above to log a repeat visit.
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Card ID</th>
+                      <th>Visits</th>
+                      <th>Last bill</th>
+                      <th>WhatsApp</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {todaysVisits.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: '24px' }}>
+                          No visits logged today yet. Add a new customer or log a returning guest above.
+                        </td>
+                      </tr>
+                    ) : (
+                      todaysVisits.map((c) => (
+                        <tr key={c.id}>
+                          <td>
+                            <div style={{ fontWeight: 600 }}>{c.name}</div>
+                            <div className="muted tabular" style={{ fontSize: '0.74rem' }}>{c.phone}</div>
+                          </td>
+                          <td className="tabular" style={{ fontWeight: 600 }}>{c.loyaltyId}</td>
+                          <td className="tabular">{c.visits}</td>
+                          <td className="tabular">&#8377;{getLastBill(c).toLocaleString('en-IN')}</td>
+                          <td>
+                            <span className={c.optedInWhatsApp ? 'badge badge-success' : 'badge badge-neutral'}>
+                              {c.optedInWhatsApp ? 'Opted in' : 'Not opted in'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
-            ) : (
-              <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <strong style={{ fontSize: '1.05rem' }}>{activeCustomer.name}</strong>
-                      <span className="badge badge-accent">{getSegment(activeCustomer).label}</span>
-                    </div>
-                    <div className="muted tabular" style={{ fontSize: '0.8rem', marginTop: '3px' }}>
-                      Card ID: <strong>#{activeCustomer.loyaltyId}</strong> &bull; {maskPhone(activeCustomer.phone)} &bull; Visits: <strong>{activeCustomer.visits}</strong>
-                    </div>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className="muted" style={{ fontSize: '0.74rem' }}>Total Spend</div>
-                    <strong className="tabular">&#8377;{activeCustomer.totalSpentInr.toLocaleString('en-IN')}</strong>
-                  </div>
-                </div>
-
-                <div className="card" style={{ padding: '10px 12px', fontSize: '0.82rem' }}>
-                  <strong>Active Offer: </strong>{activeCustomer.activeOffer}
-                </div>
-
-                <div className="field-group cols-3" style={{ alignItems: 'end' }}>
-                  <div>
-                    <label className="field-label" htmlFor="visitBillAmount">Bill Amount (&#8377;)</label>
-                    <input id="visitBillAmount" type="number" min={0} step={10} value={visitBillAmount} onChange={(e) => setVisitBillAmount(e.target.value)} />
-                  </div>
-                  <button type="button" className="btn btn-secondary" disabled={busy || isCafePaused} onClick={() => handleLogRepeatVisit(false)}>
-                    Add Visit (+1)
-                  </button>
-                  <button type="button" className="btn btn-primary" disabled={busy || isCafePaused} onClick={() => handleLogRepeatVisit(true)}>
-                    Add Visit + Redeem
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+            </div>
+          </>
+        );
+      })()}
 
       {/* ==================== AI & WHATSAPP STATS TAB ==================== */}
       {user && activeCafe && activeTab === 'stats' && (
@@ -1494,7 +1616,7 @@ export default function App() {
               <div className="kpi-value tabular">{totalVisits}</div>
               <div className="kpi-sub">Recorded at reception</div>
             </div>
-            <div className="kpi-card">
+            <div className="kpi-card mint">
               <div className="kpi-label">Total Spend</div>
               <div className="kpi-value tabular">&#8377;{totalRevenue.toLocaleString('en-IN')}</div>
               <div className="kpi-sub">Tracked bills</div>
@@ -1593,7 +1715,7 @@ export default function App() {
                 <button
                   type="button"
                   className="subcard"
-                  style={{ textAlign: 'left', cursor: 'pointer' }}
+                  style={{ textAlign: 'left', cursor: 'pointer', color: 'var(--ink)' }}
                   disabled={busy || isCafePaused}
                   onClick={() =>
                     handleRunAiTrigger('birthday', 'birthday', 'Birthday Week', (c, cafeName) =>
@@ -1608,7 +1730,7 @@ export default function App() {
                 <button
                   type="button"
                   className="subcard"
-                  style={{ textAlign: 'left', cursor: 'pointer' }}
+                  style={{ textAlign: 'left', cursor: 'pointer', color: 'var(--ink)' }}
                   disabled={busy || isCafePaused}
                   onClick={() =>
                     handleRunAiTrigger('inactive', 'winback', 'Monthly Win-Back', (c, cafeName) =>
@@ -1623,7 +1745,7 @@ export default function App() {
                 <button
                   type="button"
                   className="subcard"
-                  style={{ textAlign: 'left', cursor: 'pointer' }}
+                  style={{ textAlign: 'left', cursor: 'pointer', color: 'var(--ink)' }}
                   disabled={busy || isCafePaused}
                   onClick={() =>
                     handleRunAiTrigger('regular', 'regular', 'Weekly VIP Perk', (c) =>
@@ -1691,7 +1813,12 @@ export default function App() {
       </div>
 
       <footer className="portal-footer">
-        <span>&copy; {new Date().getFullYear()} BrewLoop Agency Portal.</span>
+        <span>
+          &copy; {new Date().getFullYear()}{' '}
+          {isAgencyAdmin && activeTab === 'agency'
+            ? 'BrewLoop Agency Portal.'
+            : `${activeCafe?.name || 'BrewLoop'}.`}
+        </span>
         <span>Partner caf&eacute;s &amp; reception workflow synced live.</span>
       </footer>
     </div>
