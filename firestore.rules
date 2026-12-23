@@ -1,0 +1,197 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - cafes/{cafeId}: ownerId (string, immutable), ownerEmail (string <= 320, immutable), name (string <= 80), slug (string <= 40, immutable), city (string <= 60), loyaltyMode ('hybrid'|'qr'|'physical_card'), status ('pilot'|'active'|'paused'), avgOrderInr (number >= 0), createdAt (string <= 64, immutable)
+// - customers/{customerId}: ownerId (string, immutable), ownerEmail (string <= 320, immutable), cafeId (string, immutable), loyaltyId (4-digit string, immutable), name (string <= 80), phone (10-digit string), dob (YYYY-MM-DD string), cardType ('qr'|'physical', immutable), visits (number >= 0), totalSpentInr (number >= 0), lastVisitAt (string <= 64), pendingCheckIn (bool), activeOffer (string <= 500), offerRedeemed (bool), optedInWhatsApp (bool), createdAt (string <= 64, immutable)
+// - messages/{messageId}: ownerId (string, immutable), ownerEmail (string <= 320, immutable), cafeId (string), customerId (string), customerName (string <= 80), loyaltyId (4-digit string), category ('Marketing'|'Utility'), triggerType ('birthday'|'winback'|'regular'|'festival'|'verification'), costInr (number >= 0), body (string <= 500), createdAt (string <= 64)
+//
+// Access Matrix:
+// - cafes/{cafeId}: get/list/delete -> Agency Admin or cafe owner; create -> Agency Admin or self-owner (status == 'pilot'); update -> Agency Admin (name, city, loyaltyMode, status, avgOrderInr) or cafe owner (name, city, loyaltyMode, avgOrderInr)
+// - customers/{customerId}: get/list/create/update/delete -> Agency Admin or cafe owner (matching parent cafe ownership via post-batch existsAfter/getAfter)
+// - messages/{messageId}: get/list/create -> Agency Admin or cafe owner (matching parent cafe & customer via existsAfter/getAfter); update/delete -> denied (append-only)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isAuthenticated() && request.auth.token.get('email_verified', false) == true;
+    }
+
+    function authEmail() {
+      return request.auth.token.get('email', '').lower();
+    }
+
+    function isAdmin() {
+      return hasVerifiedEmail() && authEmail() == 'doshimeet08@gmail.com';
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 320
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidId(val) {
+      return val is string && val.size() >= 1 && val.size() <= 128 && val.matches('^[a-zA-Z0-9_-]{1,128}$');
+    }
+
+    function canAccessRecord(data) {
+      return isAdmin()
+        || data.ownerId == request.auth.uid
+        || (hasVerifiedEmail() && data.ownerEmail == authEmail());
+    }
+
+    function canAccessCafe(cafeId) {
+      return existsAfter(/databases/$(database)/documents/cafes/$(cafeId))
+        && (isAdmin()
+          || getAfter(/databases/$(database)/documents/cafes/$(cafeId)).data.ownerId == request.auth.uid
+          || (hasVerifiedEmail()
+            && getAfter(/databases/$(database)/documents/cafes/$(cafeId)).data.ownerEmail == authEmail()));
+    }
+
+    function matchesCafeOwnership(data) {
+      return data.ownerId == getAfter(/databases/$(database)/documents/cafes/$(data.cafeId)).data.ownerId
+        && data.ownerEmail == getAfter(/databases/$(database)/documents/cafes/$(data.cafeId)).data.ownerEmail;
+    }
+
+    function customerBelongsToCafe(customerId, cafeId) {
+      return existsAfter(/databases/$(database)/documents/customers/$(customerId))
+        && getAfter(/databases/$(database)/documents/customers/$(customerId)).data.cafeId == cafeId;
+    }
+
+    function isValidCafe(data) {
+      return hasRequiredFields([
+          'ownerId', 'ownerEmail', 'name', 'slug', 'city',
+          'loyaltyMode', 'status', 'avgOrderInr', 'createdAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'ownerEmail', 'name', 'slug', 'city',
+          'loyaltyMode', 'status', 'avgOrderInr', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidEmail(data.ownerEmail)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 40 && data.slug.matches('^[a-z0-9][a-z0-9-]*[a-z0-9]$')
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 60
+        && data.loyaltyMode in ['hybrid', 'qr', 'physical_card']
+        && data.status in ['pilot', 'active', 'paused']
+        && data.avgOrderInr is number && data.avgOrderInr >= 0 && data.avgOrderInr <= 100000
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
+    function isValidCustomer(data) {
+      return hasRequiredFields([
+          'ownerId', 'ownerEmail', 'cafeId', 'loyaltyId', 'name', 'phone', 'dob',
+          'cardType', 'visits', 'totalSpentInr', 'lastVisitAt',
+          'pendingCheckIn', 'activeOffer', 'offerRedeemed',
+          'optedInWhatsApp', 'createdAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'ownerEmail', 'cafeId', 'loyaltyId', 'name', 'phone', 'dob',
+          'cardType', 'visits', 'totalSpentInr', 'lastVisitAt',
+          'pendingCheckIn', 'activeOffer', 'offerRedeemed',
+          'optedInWhatsApp', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidEmail(data.ownerEmail)
+        && isValidId(data.cafeId)
+        && data.loyaltyId is string && data.loyaltyId.matches('^[0-9]{4}$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.phone is string && data.phone.matches('^[0-9]{10}$')
+        && data.dob is string && data.dob.matches('^[0-9]{4}[-][0-9]{2}[-][0-9]{2}$')
+        && data.cardType in ['qr', 'physical']
+        && data.visits is number && data.visits >= 0 && data.visits <= 100000
+        && data.totalSpentInr is number && data.totalSpentInr >= 0 && data.totalSpentInr <= 10000000
+        && data.lastVisitAt is string && data.lastVisitAt.size() >= 1 && data.lastVisitAt.size() <= 64
+        && data.pendingCheckIn is bool
+        && data.activeOffer is string && data.activeOffer.size() <= 500
+        && data.offerRedeemed is bool
+        && data.optedInWhatsApp is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
+    function isValidCampaignMessage(data) {
+      return hasRequiredFields([
+          'ownerId', 'ownerEmail', 'cafeId', 'customerId', 'customerName', 'loyaltyId',
+          'category', 'triggerType', 'costInr', 'body', 'createdAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'ownerEmail', 'cafeId', 'customerId', 'customerName', 'loyaltyId',
+          'category', 'triggerType', 'costInr', 'body', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidEmail(data.ownerEmail)
+        && isValidId(data.cafeId)
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80
+        && data.loyaltyId is string && data.loyaltyId.matches('^[0-9]{4}$')
+        && data.category in ['Marketing', 'Utility']
+        && data.triggerType in ['birthday', 'winback', 'regular', 'festival', 'verification']
+        && data.costInr is number && data.costInr >= 0 && data.costInr <= 100
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64;
+    }
+
+    match /cafes/{cafeId} {
+      allow get: if isAuthenticated() && (resource == null || canAccessRecord(resource.data));
+      allow list: if isAuthenticated() && canAccessRecord(resource.data);
+      allow create: if isAuthenticated()
+        && isValidCafe(request.resource.data)
+        && (isAdmin()
+          || (request.resource.data.ownerId == request.auth.uid
+            && hasVerifiedEmail()
+            && request.resource.data.ownerEmail == authEmail()
+            && request.resource.data.status == 'pilot'));
+      allow update: if isAuthenticated()
+        && isValidCafe(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'ownerEmail', 'slug', 'createdAt'])
+        && (isAdmin()
+          || (canAccessRecord(resource.data)
+            && areImmutableFieldsUnchanged(['status'])));
+      allow delete: if isAuthenticated() && canAccessRecord(resource.data);
+    }
+
+    match /customers/{customerId} {
+      allow get, list: if isAuthenticated() && canAccessRecord(resource.data);
+      allow create: if isAuthenticated()
+        && isValidCustomer(request.resource.data)
+        && canAccessCafe(request.resource.data.cafeId)
+        && matchesCafeOwnership(request.resource.data);
+      allow update: if isAuthenticated()
+        && canAccessRecord(resource.data)
+        && isValidCustomer(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'ownerEmail', 'cafeId', 'loyaltyId', 'cardType', 'createdAt']);
+      allow delete: if isAuthenticated() && canAccessRecord(resource.data);
+    }
+
+    match /messages/{messageId} {
+      allow get, list: if isAuthenticated() && canAccessRecord(resource.data);
+      allow create: if isAuthenticated()
+        && isValidCampaignMessage(request.resource.data)
+        && canAccessCafe(request.resource.data.cafeId)
+        && matchesCafeOwnership(request.resource.data)
+        && customerBelongsToCafe(request.resource.data.customerId, request.resource.data.cafeId);
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

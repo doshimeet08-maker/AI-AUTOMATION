@@ -1,0 +1,23 @@
+node_modules/
+dist/
+.env*
+*.tsbuildinfo
+coverage/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# VM environment files
+.android/
+.bash_logout
+.bashrc
+.bun/
+.cache/
+.config/
+.gemini/
+.gradle/
+.local/
+.npm/
+.profile
+upload/
