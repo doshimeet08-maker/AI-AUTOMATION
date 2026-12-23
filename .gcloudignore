@@ -19,6 +19,7 @@ coverage/
 .bashrc
 .profile
 upload/
+doshimeet08-maker/
 python-analytics/
 eslint.config.js
 firestore.rules
