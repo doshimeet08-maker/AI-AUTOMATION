@@ -20,4 +20,5 @@ venv/
 .local/
 .npm/
 .profile
+.gitconfig
 upload/

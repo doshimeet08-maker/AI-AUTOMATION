@@ -30,6 +30,7 @@ import {
   Customer,
   PythonAnalyticsReport
 } from './types';
+import LandingPage from './LandingPage';
 
 type TabId = 'agency' | 'reception' | 'stats';
 type SegmentFilter = 'all' | 'regular' | 'birthday' | 'inactive';
@@ -85,6 +86,7 @@ export default function App() {
   const [standaloneUrl, setStandaloneUrl] = useState('');
 
   const [activeTab, setActiveTab] = useState<TabId>('agency');
+  const [showLanding, setShowLanding] = useState(false);
 
   const [cafes, setCafes] = useState<CafeProfile[]>([]);
   const [selectedCafeId, setSelectedCafeId] = useState<string | null>(null);
@@ -791,6 +793,20 @@ export default function App() {
   const totalRevenue = useMemo(() => cafeCustomers.reduce((s, c) => s + c.totalSpentInr, 0), [cafeCustomers]);
   const totalWaCost = useMemo(() => cafeMessages.reduce((s, m) => s + m.costInr, 0), [cafeMessages]);
 
+  if (!user || showLanding) {
+    return (
+      <LandingPage
+        onSignIn={() => ensureSignedIn()}
+        authReady={authReady}
+        authError={authError}
+        isEmbedded={isEmbedded}
+        standaloneUrl={standaloneUrl}
+        isSignedIn={Boolean(user)}
+        onBackToDashboard={() => setShowLanding(false)}
+      />
+    );
+  }
+
   return (
     <div className="shell">
       {/* Header */}
@@ -819,6 +835,10 @@ export default function App() {
           </div>
 
           <div className="auth-bar">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowLanding(true)}>
+              View Homepage
+            </button>
+
             {isAgencyAdmin && cafes.length > 0 && (
               <select
                 aria-label="Switch active cafe account"
@@ -838,20 +858,12 @@ export default function App() {
               </select>
             )}
 
-            {user ? (
-              <>
-                <span className="badge badge-success">
-                  {isAgencyAdmin ? 'Agency Owner' : user.email}
-                </span>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => signOut(auth)}>
-                  Sign Out
-                </button>
-              </>
-            ) : (
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => ensureSignedIn()} disabled={!authReady}>
-                Sign in with Google
-              </button>
-            )}
+            <span className="badge badge-success">
+              {isAgencyAdmin ? 'Agency Owner' : user.email}
+            </span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => signOut(auth)}>
+              Sign Out
+            </button>
           </div>
         </div>
 
@@ -920,37 +932,6 @@ export default function App() {
       {isCafePaused && (
         <div className="banner banner-error" role="alert">
           <span>This cafe account is currently paused. Contact your Agency Manager to reactivate.</span>
-        </div>
-      )}
-
-      {/* ==================== NOT SIGNED IN: SIMPLE LOGIN GATE ==================== */}
-      {!user && authReady && (
-        <div className="grid-2">
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <span className="badge badge-accent" style={{ alignSelf: 'flex-start' }}>1. For Agency Owner</span>
-            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>Create &amp; Manage Cafe Accounts</h2>
-            <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
-              Sign in with your Agency Google Account to create accounts for cafe owners, view every cafe&apos;s customer records, run Python statistics, and manage WhatsApp campaigns from one place.
-            </p>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
-              <button type="button" className="btn btn-primary" onClick={() => ensureSignedIn()}>
-                Sign in with Google
-              </button>
-              {isEmbedded && standaloneUrl && (
-                <a href={standaloneUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">
-                  Open in Browser
-                </a>
-              )}
-            </div>
-          </div>
-
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <span className="badge badge-neutral" style={{ alignSelf: 'flex-start' }}>2. For Cafe Owners &amp; Reception</span>
-            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>Simple Counter Check-In (No QR Needed)</h2>
-            <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
-              Once the agency creates your cafe account with your Google email, sign in to register guests with their physical card ID &amp; phone number, log repeat visits in 2 seconds, and run automated birthday &amp; win-back offers.
-            </p>
-          </div>
         </div>
       )}
 
