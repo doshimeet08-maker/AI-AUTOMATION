@@ -67,6 +67,14 @@ function maskPhone(phone: string): string {
   return `${phone.slice(0, 2)}••••${phone.slice(-4)}`;
 }
 
+function formatRelativeDay(iso: string): string {
+  const diffDays = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400000));
+  if (diffDays === 0) return 'Last: Today';
+  if (diffDays === 1) return 'Last: Yesterday';
+  if (diffDays < 14) return `Last: ${diffDays} days ago`;
+  return `Last: ${Math.floor(diffDays / 7)} weeks ago`;
+}
+
 function toSlug(input: string): string {
   const base = input
     .toLowerCase()
@@ -91,6 +99,8 @@ export default function App() {
   const [cafes, setCafes] = useState<CafeProfile[]>([]);
   const [selectedCafeId, setSelectedCafeId] = useState<string | null>(null);
   const [inspectCafeId, setInspectCafeId] = useState<string | null>(null);
+  const [cafeSearch, setCafeSearch] = useState('');
+  const [inspectorTab, setInspectorTab] = useState<'records' | 'stats'>('records');
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [messages, setMessages] = useState<CampaignMessage[]>([]);
   const [pythonReport, setPythonReport] = useState<PythonAnalyticsReport | null>(null);
@@ -264,8 +274,19 @@ export default function App() {
     [cafeCustomers, segmentFilter]
   );
 
+  const filteredCafes = useMemo(() => {
+    const q = cafeSearch.trim().toLowerCase();
+    if (!q) return cafes;
+    return cafes.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.ownerEmail.toLowerCase().includes(q) ||
+        c.city.toLowerCase().includes(q)
+    );
+  }, [cafes, cafeSearch]);
+
   const inspectedCafe = useMemo(
-    () => cafes.find((c) => c.id === inspectCafeId) || null,
+    () => cafes.find((c) => c.id === inspectCafeId) || cafes[0] || null,
     [cafes, inspectCafeId]
   );
 
@@ -807,68 +828,36 @@ export default function App() {
     );
   }
 
+  const userInitials = (user?.email || 'AO').slice(0, 2).toUpperCase();
+  const activeCafeCount = cafes.filter((c) => c.status === 'active').length;
+  const totalNetworkRevenue = customers.reduce((s, c) => s + c.totalSpentInr, 0);
+  const totalNetworkWaCost = messages.reduce((s, m) => s + m.costInr, 0);
+  const maxCafeMsgs = Math.max(
+    1,
+    ...cafes.map((c) => messages.filter((m) => m.cafeId === c.id).length)
+  );
+
   return (
-    <div className="shell">
-      {/* Header */}
-      <header className="card topbar">
-        <div className="topbar-row">
-          <div className="brand">
-            <div className="brand-mark">
-              <svg width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M18 8h1a4 4 0 010 8h-1M2 8h16v9a4 4 0 01-4 4H6a4 4 0 01-4-4V8zm4-4h2m4 0h2m4 0h2" />
+    <div className="portal-page">
+      {/* Sticky Forest Emerald Topbar */}
+      <header className="portal-nav">
+        <div className="portal-nav-inner">
+          <div className="portal-brand">
+            <span className="lp-logo-badge">
+              <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M18 8h1a4 4 0 010 8h-1M2 8h16v9a4 4 0 01-4 4H6a4 4 0 01-4-4V8z" />
               </svg>
-            </div>
-            <div>
-              <h1>
-                {isAgencyAdmin
-                  ? 'BrewLoop Agency Portal'
-                  : activeCafe
-                  ? activeCafe.name
-                  : 'Cafe Loyalty Portal'}
-              </h1>
-              <p>
-                {isAgencyAdmin
-                  ? 'Create Cafe Owner Accounts • Track Customer Records • Automate WhatsApp'
-                  : 'Physical Card Loyalty • Reception Visit Logger • Automated WhatsApp Offers'}
-              </p>
-            </div>
-          </div>
-
-          <div className="auth-bar">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowLanding(true)}>
-              View Homepage
-            </button>
-
-            {isAgencyAdmin && cafes.length > 0 && (
-              <select
-                aria-label="Switch active cafe account"
-                value={activeCafe?.id || ''}
-                onChange={(e) => {
-                  setSelectedCafeId(e.target.value);
-                  setActiveCustomerId(null);
-                  setPythonReport(null);
-                }}
-                style={{ width: 'auto', padding: '6px 10px', fontSize: '0.8rem' }}
-              >
-                {cafes.map((c, idx) => (
-                  <option key={c.id} value={c.id}>
-                    Acc {idx + 1}: {c.name}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <span className="badge badge-success">
-              {isAgencyAdmin ? 'Agency Owner' : user.email}
             </span>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => signOut(auth)}>
-              Sign Out
-            </button>
+            <div className="portal-brand-text">
+              <span className="portal-brand-name">
+                {isAgencyAdmin ? 'BrewLoop' : activeCafe ? activeCafe.name : 'BrewLoop'}
+              </span>
+              <span className="portal-brand-sub">
+                {isAgencyAdmin ? 'AGENCY PORTAL' : 'CAFE RECEPTION'}
+              </span>
+            </div>
           </div>
-        </div>
 
-        {/* Role-based Simple Navigation */}
-        {user && (
           <nav className="tabs" aria-label="Workspace navigation">
             {isAgencyAdmin && (
               <button
@@ -896,308 +885,466 @@ export default function App() {
               AI &amp; WhatsApp Stats
             </button>
           </nav>
-        )}
+
+          <div className="auth-bar">
+            {isAgencyAdmin && cafes.length > 0 && activeTab !== 'agency' && (
+              <select
+                aria-label="Switch active cafe account"
+                value={activeCafe?.id || ''}
+                onChange={(e) => {
+                  setSelectedCafeId(e.target.value);
+                  setActiveCustomerId(null);
+                  setPythonReport(null);
+                }}
+                style={{ width: 'auto', padding: '5px 9px', fontSize: '0.76rem' }}
+              >
+                {cafes.map((c, idx) => (
+                  <option key={c.id} value={c.id}>
+                    Acc {idx + 1}: {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowLanding(true)}>
+              Homepage
+            </button>
+            <span className="badge badge-neutral">
+              {isAgencyAdmin ? 'Agency Owner' : user.email}
+            </span>
+            <span className="avatar-circle" title={user.email || 'Account'}>
+              {userInitials}
+            </span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => signOut(auth)}>
+              Sign Out
+            </button>
+          </div>
+        </div>
       </header>
 
-      {/* Sign-in / Embedded Webview Fallback */}
-      {authError && (
-        <div className="banner banner-error" role="alert">
-          <span>{authError}</span>
-          {(isEmbedded || standaloneUrl) && (
-            <a href={standaloneUrl} target="_blank" rel="noopener noreferrer" className="btn btn-primary btn-sm">
-              Open in Browser to Sign In
-            </a>
-          )}
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="banner banner-error" role="alert">
-          <span>{errorMsg}</span>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setErrorMsg(null)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {bannerMsg && (
-        <div className="banner banner-info">
-          <span>{bannerMsg}</span>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBannerMsg(null)}>
-            Close
-          </button>
-        </div>
-      )}
-
-      {isCafePaused && (
-        <div className="banner banner-error" role="alert">
-          <span>This cafe account is currently paused. Contact your Agency Manager to reactivate.</span>
-        </div>
-      )}
-
-      {/* ==================== NON-ADMIN WITH NO CAFE ASSIGNED YET ==================== */}
-      {user && !isAgencyAdmin && cafes.length === 0 && (
-        <div className="card" style={{ textAlign: 'center', padding: '32px 20px' }}>
-          <h2 style={{ margin: '0 0 8px', fontSize: '1.1rem' }}>No Cafe Account Linked Yet</h2>
-          <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
-            Signed in as <strong>{user.email}</strong>. Ask your Agency Owner to add this email under <strong>Agency Accounts</strong> to activate your cafe dashboard.
-          </p>
-        </div>
-      )}
-
-      {/* ==================== AGENCY OWNER TAB ==================== */}
-      {user && isAgencyAdmin && activeTab === 'agency' && (
-        <>
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-label">Cafe Accounts</div>
-              <div className="kpi-value tabular">{cafes.length}</div>
-              <div className="kpi-sub">Active &amp; pilot clients</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Total Customers Recorded</div>
-              <div className="kpi-value tabular">{customers.length}</div>
-              <div className="kpi-sub">Across all cafes</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Tracked Cafe Revenue</div>
-              <div className="kpi-value tabular">
-                &#8377;{customers.reduce((s, c) => s + c.totalSpentInr, 0).toLocaleString('en-IN')}
-              </div>
-              <div className="kpi-sub">Logged at reception</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">WhatsApp Spend</div>
-              <div className="kpi-value tabular">
-                &#8377;{messages.reduce((s, m) => s + m.costInr, 0).toFixed(2)}
-              </div>
-              <div className="kpi-sub">All client campaigns</div>
-            </div>
+      <div className="shell">
+        {/* Alerts */}
+        {authError && (
+          <div className="banner banner-error" role="alert">
+            <span>{authError}</span>
+            {(isEmbedded || standaloneUrl) && (
+              <a href={standaloneUrl} target="_blank" rel="noopener noreferrer" className="btn btn-primary btn-sm">
+                Open in Browser to Sign In
+              </a>
+            )}
           </div>
+        )}
 
-          <div className="grid-2">
-            {/* Left: Create Cafe Owner Account */}
-            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        {errorMsg && (
+          <div className="banner banner-error" role="alert">
+            <span>{errorMsg}</span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setErrorMsg(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {bannerMsg && (
+          <div className="banner banner-info">
+            <span>{bannerMsg}</span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBannerMsg(null)}>
+              Close
+            </button>
+          </div>
+        )}
+
+        {isCafePaused && (
+          <div className="banner banner-error" role="alert">
+            <span>This cafe account is currently paused. Contact your Agency Manager to reactivate.</span>
+          </div>
+        )}
+
+        {/* ==================== NON-ADMIN WITH NO CAFE ASSIGNED YET ==================== */}
+        {user && !isAgencyAdmin && cafes.length === 0 && (
+          <div className="card" style={{ textAlign: 'center', padding: '32px 20px' }}>
+            <h2 style={{ margin: '0 0 8px', fontSize: '1.1rem' }}>No Cafe Account Linked Yet</h2>
+            <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
+              Signed in as <strong>{user.email}</strong>. Ask your Agency Owner to add this email under <strong>Agency Accounts</strong> to activate your cafe dashboard.
+            </p>
+          </div>
+        )}
+
+        {/* ==================== AGENCY OWNER DASHBOARD ==================== */}
+        {user && isAgencyAdmin && activeTab === 'agency' && (
+          <>
+            <div className="agency-hero">
               <div>
-                <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Create Cafe Owner Account</h2>
-                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
-                  Add a cafe owner&apos;s Google email so they can log in and use the reception workflow
+                <div className="lp-eyebrow">YOUR PARTNER CAF&Eacute;S</div>
+                <h1 className="lp-serif">Every caf&eacute;, one dashboard.</h1>
+                <p>
+                  See each caf&eacute;&apos;s customers, revenue and WhatsApp activity, and add new caf&eacute; owners in a few clicks.
                 </p>
               </div>
 
-              <form onSubmit={handleCreateCafe} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <div>
-                  <label className="field-label" htmlFor="newCafeName">Cafe Name</label>
-                  <input
-                    id="newCafeName"
-                    type="text"
-                    required
-                    maxLength={80}
-                    placeholder="e.g. Mocha Street Cafe"
-                    value={newCafeName}
-                    onChange={(e) => setNewCafeName(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="newCafeOwnerEmail">Cafe Owner Google Email</label>
-                  <input
-                    id="newCafeOwnerEmail"
-                    type="text"
-                    required
-                    maxLength={320}
-                    placeholder="owner@gmail.com"
-                    value={newCafeOwnerEmail}
-                    onChange={(e) => setNewCafeOwnerEmail(e.target.value)}
-                  />
-                </div>
-                <div className="field-group cols-2">
-                  <div>
-                    <label className="field-label" htmlFor="newCafeCity">City</label>
-                    <input
-                      id="newCafeCity"
-                      type="text"
-                      required
-                      maxLength={60}
-                      value={newCafeCity}
-                      onChange={(e) => setNewCafeCity(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label className="field-label" htmlFor="newCafeAvgOrder">Avg. Order (&#8377;)</label>
-                    <input
-                      id="newCafeAvgOrder"
-                      type="number"
-                      min={50}
-                      value={newCafeAvgOrder}
-                      onChange={(e) => setNewCafeAvgOrder(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <button type="submit" className="btn btn-primary" disabled={busy}>
-                  {busy ? 'Creating...' : 'Create Cafe Account'}
+              {cafes.length === 0 ? (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={handleSeedAgencyAccounts} disabled={busy}>
+                  {busy ? 'Loading...' : 'Load 3 sample cafés'}
                 </button>
-              </form>
-
-              {cafes.length === 0 && (
-                <div className="divider">
-                  <button type="button" className="btn btn-secondary btn-sm" style={{ width: '100%' }} onClick={handleSeedAgencyAccounts} disabled={busy}>
-                    Or Load 3 Sample Cafes to Test
-                  </button>
-                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    if (inspectedCafe) handleRunPythonAnalytics(inspectedCafe);
+                  }}
+                  disabled={pythonBusy || !inspectedCafe}
+                >
+                  {pythonBusy ? 'Analyzing...' : 'Refresh Python stats'}
+                </button>
               )}
             </div>
 
-            {/* Right: All Created Cafe Accounts & Records */}
-            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: '1.05rem' }}>All Cafe Accounts</h2>
-                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
-                    Manage status, inspect customer records, or open any cafe&apos;s workflow
-                  </p>
-                </div>
+            {/* 4 KPI Strip (3 dark + highlighted mint revenue card) */}
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <div className="kpi-label">Partner caf&eacute;s</div>
+                <div className="kpi-value tabular">{cafes.length}</div>
+                <div className="kpi-sub">{activeCafeCount} active accounts</div>
               </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Customers recorded</div>
+                <div className="kpi-value tabular">{customers.length}</div>
+                <div className="kpi-sub">Across all caf&eacute;s</div>
+              </div>
+              <div className="kpi-card mint">
+                <div className="kpi-label">Tracked caf&eacute; revenue</div>
+                <div className="kpi-value tabular">&#8377;{totalNetworkRevenue.toLocaleString('en-IN')}</div>
+                <div className="kpi-sub">Logged at reception</div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">WhatsApp spend</div>
+                <div className="kpi-value tabular">&#8377;{totalNetworkWaCost.toFixed(2)}</div>
+                <div className="kpi-sub">On all client campaigns</div>
+              </div>
+            </div>
 
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Cafe &amp; Owner Email</th>
-                      <th>Records</th>
-                      <th>Status</th>
-                      <th style={{ textAlign: 'right' }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cafes.length === 0 ? (
+            {/* Main 2-Column Asymmetric Grid */}
+            <div className="grid-2 grid-agency">
+              {/* Left: All Café Accounts Table */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: '1.05rem' }}>All caf&eacute; accounts</h2>
+                    <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.78rem' }}>
+                      Open a caf&eacute;&apos;s records or stats to see its data.
+                    </p>
+                  </div>
+                  <input
+                    type="text"
+                    aria-label="Search cafés"
+                    placeholder="Search by name, email or city"
+                    value={cafeSearch}
+                    onChange={(e) => setCafeSearch(e.target.value)}
+                    style={{ width: '210px', padding: '7px 11px', fontSize: '0.8rem' }}
+                  />
+                </div>
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
                       <tr>
-                        <td colSpan={4} className="muted" style={{ textAlign: 'center', padding: '24px' }}>
-                          No cafe accounts created yet. Use the form on the left to add your first cafe.
-                        </td>
+                        <th>Caf&eacute; and owner</th>
+                        <th>Customers</th>
+                        <th>Status</th>
+                        <th style={{ textAlign: 'right' }}>Actions</th>
                       </tr>
-                    ) : (
-                      cafes.map((c, idx) => {
-                        const cCusts = customers.filter((cu) => cu.cafeId === c.id);
-                        const cRev = cCusts.reduce((s, cu) => s + cu.totalSpentInr, 0);
-                        return (
-                          <tr key={c.id}>
-                            <td>
-                              <div style={{ fontWeight: 700 }}>Acc {idx + 1}: {c.name}</div>
-                              <div className="muted" style={{ fontSize: '0.76rem' }}>
-                                {c.ownerEmail} &bull; {c.city}
-                              </div>
-                            </td>
-                            <td className="tabular">
-                              <div><strong>{cCusts.length}</strong> guests</div>
-                              <div className="muted" style={{ fontSize: '0.74rem' }}>&#8377;{cRev.toLocaleString('en-IN')}</div>
-                            </td>
-                            <td>
-                              <select
-                                aria-label={`Status for ${c.name}`}
-                                value={c.status}
-                                onChange={(e) => handleUpdateCafeStatus(c, e.target.value as CafeStatus)}
-                                style={{ width: 'auto', padding: '4px 8px', fontSize: '0.76rem' }}
-                              >
-                                <option value="pilot">Pilot</option>
-                                <option value="active">Active</option>
-                                <option value="paused">Paused</option>
-                              </select>
-                            </td>
-                            <td style={{ textAlign: 'right' }}>
-                              <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setInspectCafeId(c.id)}>
-                                  Records
-                                </button>
-                                <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRunPythonAnalytics(c)} disabled={pythonBusy}>
-                                  Stats
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-primary btn-sm"
-                                  onClick={() => {
-                                    setSelectedCafeId(c.id);
-                                    setActiveCustomerId(null);
-                                    setActiveTab('reception');
-                                  }}
+                    </thead>
+                    <tbody>
+                      {filteredCafes.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="muted" style={{ textAlign: 'center', padding: '26px' }}>
+                            {cafes.length === 0
+                              ? 'No café accounts yet. Add one on the right or load 3 sample cafés.'
+                              : 'No cafés match your search.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredCafes.map((c) => {
+                          const cCusts = customers.filter((cu) => cu.cafeId === c.id);
+                          const isSelected = inspectedCafe?.id === c.id;
+                          return (
+                            <tr key={c.id} className={isSelected ? 'row-selected' : ''}>
+                              <td>
+                                <div style={{ fontWeight: 600 }}>{c.name}</div>
+                                <div className="muted" style={{ fontSize: '0.75rem' }}>
+                                  {c.ownerEmail} &bull; {c.city}
+                                </div>
+                              </td>
+                              <td className="tabular" style={{ fontWeight: 600 }}>
+                                {cCusts.length}
+                              </td>
+                              <td>
+                                <select
+                                  aria-label={`Status for ${c.name}`}
+                                  value={c.status}
+                                  onChange={(e) => handleUpdateCafeStatus(c, e.target.value as CafeStatus)}
+                                  style={{ width: 'auto', padding: '4px 8px', fontSize: '0.76rem' }}
                                 >
-                                  Use Workflow
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
+                                  <option value="pilot">Pilot</option>
+                                  <option value="active">Active</option>
+                                  <option value="paused">Paused</option>
+                                </select>
+                              </td>
+                              <td style={{ textAlign: 'right' }}>
+                                <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => {
+                                      setInspectCafeId(c.id);
+                                      setInspectorTab('records');
+                                    }}
+                                  >
+                                    Records
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    disabled={pythonBusy}
+                                    onClick={() => {
+                                      setInspectCafeId(c.id);
+                                      setInspectorTab('stats');
+                                      handleRunPythonAnalytics(c);
+                                    }}
+                                  >
+                                    Stats
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    onClick={() => {
+                                      setSelectedCafeId(c.id);
+                                      setActiveCustomerId(null);
+                                      setActiveTab('reception');
+                                    }}
+                                  >
+                                    Open
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
-              {pythonReport && (
-                <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.82rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong>Python Report — {pythonReport.cafeName}</strong>
-                    <span className="badge badge-success">{pythonReport.summary.repeatRatePct}% Repeat Rate</span>
-                  </div>
-                  <div className="muted tabular">
-                    Mean Visits: <strong>{pythonReport.summary.meanVisitsPerCustomer}</strong> &bull; Birthdays:{' '}
-                    <strong>{pythonReport.cohortCounts.birthday}</strong> &bull; Win-Back:{' '}
-                    <strong>{pythonReport.cohortCounts.inactive}</strong> &bull; Regulars:{' '}
-                    <strong>{pythonReport.cohortCounts.regular}</strong>
-                  </div>
-                </div>
-              )}
+              {/* Right Column: Stacked Café Inspector + Add Café Owner */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                {/* Selected Café Records / Stats Inspector */}
+                <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  {!inspectedCafe ? (
+                    <div className="muted" style={{ fontSize: '0.84rem', textAlign: 'center', padding: '18px 8px' }}>
+                      Select or create a caf&eacute; to inspect its customer records and stats.
+                    </div>
+                  ) : (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', flexWrap: 'wrap' }}>
+                        <div>
+                          <h2 style={{ margin: 0, fontSize: '1.08rem' }}>{inspectedCafe.name}</h2>
+                          <div className="muted" style={{ fontSize: '0.76rem', marginTop: '2px' }}>
+                            {inspectedCafe.ownerEmail} &bull; {inspectedCafe.city}
+                          </div>
+                        </div>
 
-              {inspectedCafe && (
-                <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                        <div className="segmented">
+                          <button
+                            type="button"
+                            className={inspectorTab === 'records' ? 'active' : ''}
+                            onClick={() => setInspectorTab('records')}
+                          >
+                            Records
+                          </button>
+                          <button
+                            type="button"
+                            className={inspectorTab === 'stats' ? 'active' : ''}
+                            onClick={() => {
+                              setInspectorTab('stats');
+                              if (!pythonReport || pythonReport.cafeName !== inspectedCafe.name) {
+                                handleRunPythonAnalytics(inspectedCafe);
+                              }
+                            }}
+                          >
+                            Stats
+                          </button>
+                        </div>
+                      </div>
+
+                      {inspectorTab === 'records' ? (
+                        <>
+                          {inspectedCustomers.length === 0 ? (
+                            <div className="subcard muted" style={{ fontSize: '0.8rem', textAlign: 'center' }}>
+                              No customers recorded for {inspectedCafe.name} yet.
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                              {inspectedCustomers.slice(0, 6).map((cu) => (
+                                <div key={cu.id} className="record-row">
+                                  <div>
+                                    <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{cu.name}</div>
+                                    <div className="muted tabular" style={{ fontSize: '0.74rem' }}>
+                                      {cu.visits} visit{cu.visits === 1 ? '' : 's'} &bull; #{cu.loyaltyId}
+                                    </div>
+                                  </div>
+                                  <div style={{ textAlign: 'right' }}>
+                                    <div className="muted" style={{ fontSize: '0.74rem' }}>
+                                      {formatRelativeDay(cu.lastVisitAt || cu.createdAt)}
+                                    </div>
+                                    <div className="tabular" style={{ fontSize: '0.74rem', color: 'var(--accent)' }}>
+                                      &#8377;{cu.totalSpentInr.toLocaleString('en-IN')}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                              <div className="muted" style={{ fontSize: '0.74rem' }}>
+                                Showing {Math.min(6, inspectedCustomers.length)} of {inspectedCustomers.length} customers.
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.82rem' }}>
+                          {pythonBusy ? (
+                            <div className="subcard muted" style={{ textAlign: 'center' }}>Running Python analytics...</div>
+                          ) : pythonReport && pythonReport.cafeName === inspectedCafe.name ? (
+                            <>
+                              <div className="field-group cols-2">
+                                <div className="subcard">
+                                  <div className="muted" style={{ fontSize: '0.72rem' }}>Repeat Rate</div>
+                                  <strong className="tabular" style={{ fontSize: '1.1rem', color: 'var(--accent)' }}>
+                                    {pythonReport.summary.repeatRatePct}%
+                                  </strong>
+                                </div>
+                                <div className="subcard">
+                                  <div className="muted" style={{ fontSize: '0.72rem' }}>Mean Visits</div>
+                                  <strong className="tabular" style={{ fontSize: '1.1rem' }}>
+                                    {pythonReport.summary.meanVisitsPerCustomer}
+                                  </strong>
+                                </div>
+                              </div>
+                              <div className="subcard muted tabular">
+                                Birthdays: <strong style={{ color: 'var(--ink)' }}>{pythonReport.cohortCounts.birthday}</strong> &bull; Win-Back:{' '}
+                                <strong style={{ color: 'var(--ink)' }}>{pythonReport.cohortCounts.inactive}</strong> &bull; Regulars:{' '}
+                                <strong style={{ color: 'var(--ink)' }}>{pythonReport.cohortCounts.regular}</strong>
+                              </div>
+                            </>
+                          ) : (
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRunPythonAnalytics(inspectedCafe)}>
+                              Run Python Stats
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Add a Café Owner Form */}
+                <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Add a caf&eacute; owner</h2>
+                    <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.78rem' }}>
+                      They get a login and their own reception workflow.
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleCreateCafe} style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
                     <div>
-                      <strong>Customer Records: {inspectedCafe.name}</strong>
-                      <div className="muted" style={{ fontSize: '0.76rem' }}>
-                        {inspectedCustomers.length} customers recorded
+                      <label className="field-label" htmlFor="newCafeName">Caf&eacute; name</label>
+                      <input
+                        id="newCafeName"
+                        type="text"
+                        required
+                        maxLength={80}
+                        placeholder="e.g. Mocha Street Cafe"
+                        value={newCafeName}
+                        onChange={(e) => setNewCafeName(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="newCafeOwnerEmail">Owner&apos;s Google email</label>
+                      <input
+                        id="newCafeOwnerEmail"
+                        type="text"
+                        required
+                        maxLength={320}
+                        placeholder="owner@gmail.com"
+                        value={newCafeOwnerEmail}
+                        onChange={(e) => setNewCafeOwnerEmail(e.target.value)}
+                      />
+                    </div>
+                    <div className="field-group cols-2">
+                      <div>
+                        <label className="field-label" htmlFor="newCafeCity">City</label>
+                        <input
+                          id="newCafeCity"
+                          type="text"
+                          required
+                          maxLength={60}
+                          value={newCafeCity}
+                          onChange={(e) => setNewCafeCity(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="field-label" htmlFor="newCafeAvgOrder">Average order (&#8377;)</label>
+                        <input
+                          id="newCafeAvgOrder"
+                          type="number"
+                          min={50}
+                          value={newCafeAvgOrder}
+                          onChange={(e) => setNewCafeAvgOrder(e.target.value)}
+                        />
                       </div>
                     </div>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setInspectCafeId(null)}>
-                      Close
+                    <button type="submit" className="btn btn-primary" disabled={busy}>
+                      {busy ? 'Creating...' : 'Create café account'}
                     </button>
-                  </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Name</th>
-                          <th>Card ID</th>
-                          <th>Phone</th>
-                          <th>Birthdate</th>
-                          <th>Visits</th>
-                          <th>Spend</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {inspectedCustomers.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} className="muted" style={{ textAlign: 'center' }}>No customers recorded yet.</td>
-                          </tr>
-                        ) : (
-                          inspectedCustomers.map((cu) => (
-                            <tr key={cu.id}>
-                              <td><strong>{cu.name}</strong></td>
-                              <td className="tabular">#{cu.loyaltyId}</td>
-                              <td className="tabular">{cu.phone}</td>
-                              <td className="tabular">{cu.dob}</td>
-                              <td className="tabular">{cu.visits}</td>
-                              <td className="tabular">&#8377;{cu.totalSpentInr.toLocaleString('en-IN')}</td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Full-Width Card: WhatsApp Activity by Café */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.05rem' }}>WhatsApp activity by caf&eacute;</h2>
+                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.78rem' }}>
+                  Messages sent this month and what they cost.
+                </p>
+              </div>
+
+              {cafes.length === 0 ? (
+                <div className="muted" style={{ fontSize: '0.82rem' }}>No caf&eacute; message activity yet.</div>
+              ) : (
+                <div>
+                  {cafes.map((c) => {
+                    const cMsgs = messages.filter((m) => m.cafeId === c.id);
+                    const cCost = cMsgs.reduce((s, m) => s + m.costInr, 0);
+                    const pct = Math.max(cMsgs.length > 0 ? 8 : 0, Math.round((cMsgs.length / maxCafeMsgs) * 100));
+                    return (
+                      <div key={c.id} className="activity-row">
+                        <div style={{ fontWeight: 600 }}>{c.name}</div>
+                        <div className="activity-track">
+                          <div className="activity-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                        <div className="tabular" style={{ textAlign: 'right', fontSize: '0.78rem' }}>
+                          <span className="muted">{cMsgs.length} msgs</span>{' '}
+                          <strong style={{ marginLeft: '10px' }}>&#8377;{cCost.toFixed(2)}</strong>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
-          </div>
-        </>
-      )}
+          </>
+        )}
 
       {/* ==================== RECEPTION & CUSTOMER DESK (NO QR) ==================== */}
       {user && activeCafe && activeTab === 'reception' && (
@@ -1541,6 +1688,12 @@ export default function App() {
           </div>
         </>
       )}
+      </div>
+
+      <footer className="portal-footer">
+        <span>&copy; {new Date().getFullYear()} BrewLoop Agency Portal.</span>
+        <span>Partner caf&eacute;s &amp; reception workflow synced live.</span>
+      </footer>
     </div>
   );
 }
