@@ -1245,10 +1245,10 @@ export default function App() {
           <div className="portal-brand-text">
             <span className="portal-brand-name">
               {isAgencyAdmin && activeTab === 'agency'
-                ? 'BrewLoop'
+                ? 'Sugar Rocktech'
                 : activeCafe
                 ? activeCafe.name
-                : 'BrewLoop'}
+                : 'Sugar Rocktech'}
             </span>
             <span className="portal-brand-sub">
               {isAgencyAdmin ? 'AGENCY PORTAL' : 'CAFE PORTAL'}
@@ -3617,7 +3617,7 @@ export default function App() {
                 </div>
               </div>
               <p className="muted" style={{ margin: 0, fontSize: '0.8rem' }}>
-                No card or online checkout is connected inside this dashboard. Subscription billing and Meta WhatsApp settlement are managed directly with your BrewLoop agency partner (figures above reflect estimated logged message rates, not paid invoices).
+                No card or online checkout is connected inside this dashboard. Subscription billing and Meta WhatsApp settlement are managed directly with your Sugar Rocktech agency partner (figures above reflect estimated logged message rates, not paid invoices).
               </p>
             </div>
           </>
@@ -3629,8 +3629,8 @@ export default function App() {
         <span>
           &copy; {new Date().getFullYear()}{' '}
           {isAgencyAdmin && activeTab === 'agency'
-            ? 'BrewLoop Agency Portal.'
-            : `${activeCafe?.name || 'BrewLoop'}.`}
+            ? 'Sugar Rocktech Agency Portal.'
+            : `${activeCafe?.name || 'Sugar Rocktech'}.`}
         </span>
         <span>Partner caf&eacute;s &amp; reception workflow synced live.</span>
       </footer>

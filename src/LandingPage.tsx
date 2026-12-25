@@ -17,7 +17,7 @@ const FAQS = [
   },
   {
     q: 'Do I need to change my existing cafe POS or billing machine?',
-    a: 'Not at all. BrewLoop runs in a single browser tab next to your billing counter with zero POS hardware changes.'
+    a: 'Not at all. Sugar Rocktech runs in a single browser tab next to your billing counter with zero POS hardware changes.'
   },
   {
     q: 'Where is our cafe and customer data kept?',
@@ -156,7 +156,7 @@ export default function LandingPage({
                 <path strokeLinecap="round" strokeLinejoin="round" d="M18 8h1a4 4 0 010 8h-1M2 8h16v9a4 4 0 01-4 4H6a4 4 0 01-4-4V8z" />
               </svg>
             </span>
-            <span>BrewLoop</span>
+            <span>Sugar Rocktech</span>
           </a>
 
           <nav className="lp-nav-links" aria-label="Primary">
@@ -208,7 +208,7 @@ export default function LandingPage({
               Every cafe guest, <em>in one calm loop.</em>
             </h1>
             <p className="lp-hero-sub">
-              BrewLoop turns walk-in guests into weekly regulars. Log physical loyalty cards at reception in two seconds and let automated WhatsApp offers bring them back on birthdays, weekends, and festivals.
+              Sugar Rocktech turns walk-in guests into weekly regulars. Log physical loyalty cards at reception in two seconds and let automated WhatsApp offers bring them back on birthdays, weekends, and festivals.
             </p>
             <div className="lp-hero-cta">
               <button
@@ -629,7 +629,7 @@ export default function LandingPage({
             <div className="lp-step">
               <div className="lp-step-num">03</div>
               <h3>Automated AI follow-ups</h3>
-              <p>BrewLoop segments regulars, birthdays, and 21-day inactive guests so WhatsApp brings them back automatically.</p>
+              <p>Sugar Rocktech segments regulars, birthdays, and 21-day inactive guests so WhatsApp brings them back automatically.</p>
             </div>
           </div>
         </div>
@@ -809,14 +809,14 @@ export default function LandingPage({
         <div className="lp-container lp-footer-grid">
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, marginBottom: '8px' }}>
-              <span className="lp-logo-badge" style={{ width: '24px', height: '24px', background: '#0f5132', color: '#fff' }}>B</span>
-              <span>BrewLoop</span>
+              <span className="lp-logo-badge" style={{ width: '24px', height: '24px', background: '#0f5132', color: '#fff' }}>S</span>
+              <span>Sugar Rocktech</span>
             </div>
             <p style={{ margin: 0, fontSize: '0.8rem', color: '#4b5563', maxWidth: '250px' }}>
               Cafe loyalty &amp; automated WhatsApp retention for independent cafes and agencies.
             </p>
             <p style={{ margin: '16px 0 0', fontSize: '0.74rem', color: '#6b7280' }}>
-              &copy; {new Date().getFullYear()} BrewLoop Agency. All rights reserved.
+              &copy; {new Date().getFullYear()} Sugar Rocktech. All rights reserved.
             </p>
           </div>
 
@@ -868,7 +868,7 @@ export default function LandingPage({
             />
             <a
               href={`https://wa.me/91${waNumber.slice(-10)}?text=${encodeURIComponent(
-                'Hi! I want a quick demo of BrewLoop Cafe Loyalty & WhatsApp Automation.'
+                'Hi! I want a quick demo of Sugar Rocktech Cafe Loyalty & WhatsApp Automation.'
               )}`}
               target="_blank"
               rel="noopener noreferrer"
