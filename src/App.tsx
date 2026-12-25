@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -35,7 +35,7 @@ import {
 } from './types';
 import LandingPage from './LandingPage';
 
-type TabId = 'agency' | 'reception' | 'stats';
+type TabId = 'agency' | 'reception' | 'stats' | 'analysis';
 type SegmentFilter = 'all' | 'regular' | 'birthday' | 'inactive';
 type SalesGranularity = 'daily' | 'weekly' | 'monthly';
 
@@ -241,8 +241,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [pythonBusy, setPythonBusy] = useState(false);
   const [agencyBusy, setAgencyBusy] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const autoLoadedAnalysisRef = useRef<Set<string>>(new Set());
 
   const isAgencyAdmin =
     Boolean(user?.emailVerified) && (user?.email || '').toLowerCase() === AGENCY_ADMIN_EMAIL;
@@ -292,6 +294,8 @@ export default function App() {
         setCoupons([]);
         setCafeReports({});
         setAgencyReport(null);
+        setAnalysisError(null);
+        autoLoadedAnalysisRef.current.clear();
         setRfmFilter('all');
         setActiveTab('agency');
         return;
@@ -305,10 +309,20 @@ export default function App() {
         setCoupons([]);
         setCafeReports({});
         setAgencyReport(null);
+        setAnalysisError(null);
+        autoLoadedAnalysisRef.current.clear();
         setRfmFilter('all');
         setActiveTab('reception');
         setErrorMsg('Please verify your Google email address before accessing your cafe dashboard.');
         return;
+      }
+
+      if (
+        ['#features', '#analytics', '#how-it-works', '#pricing', '#faq', '#top'].includes(
+          window.location.hash
+        )
+      ) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
       }
 
       const email = (currentUser.email || '').toLowerCase();
@@ -446,6 +460,15 @@ export default function App() {
   }, [coupons, activeCafe]);
 
   const activeReport = activeCafe ? cafeReports[activeCafe.id] || null : null;
+
+  useEffect(() => {
+    if (!user?.emailVerified || !activeCafe || activeTab !== 'analysis') return;
+    if (cafeReports[activeCafe.id] || pythonBusy) return;
+    if (autoLoadedAnalysisRef.current.has(activeCafe.id)) return;
+    autoLoadedAnalysisRef.current.add(activeCafe.id);
+    void handleRunCafeAnalytics(activeCafe, { silent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, activeCafe?.id, activeTab, cafeReports, pythonBusy]);
 
   const rfmByCustomerId = useMemo(() => {
     const map = new Map<string, CafeAnalyticsReport['rfm']['customers'][number]>();
@@ -980,14 +1003,20 @@ export default function App() {
     }
   }
 
-  async function handleRunCafeAnalytics(targetCafe?: CafeProfile) {
+  async function handleRunCafeAnalytics(
+    targetCafe?: CafeProfile,
+    options?: { silent?: boolean }
+  ) {
     const cafeToAnalyze = targetCafe || activeCafe;
     if (!cafeToAnalyze) return;
     const u = await ensureSignedIn();
     if (!u) return;
 
     setPythonBusy(true);
-    setErrorMsg(null);
+    setAnalysisError(null);
+    if (!options?.silent) {
+      setErrorMsg(null);
+    }
     try {
       const idToken = await u.getIdToken();
       const res = await fetch('/api/analytics/cafe', {
@@ -1011,9 +1040,15 @@ export default function App() {
       const report = data as CafeAnalyticsReport;
       const cacheKey = report.cafeId || cafeToAnalyze.id;
       setCafeReports((prev) => ({ ...prev, [cacheKey]: report }));
-      setBannerMsg(`A–E analytics report ready for ${cafeToAnalyze.name}.`);
+      if (!options?.silent) {
+        setBannerMsg(`Advanced analysis updated for ${cafeToAnalyze.name}.`);
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load café analytics report.');
+      const msg = err instanceof Error ? err.message : 'Failed to load café analytics report.';
+      setAnalysisError(msg);
+      if (!options?.silent) {
+        setErrorMsg(msg);
+      }
     } finally {
       setPythonBusy(false);
     }
@@ -1219,6 +1254,13 @@ export default function App() {
               onClick={() => setActiveTab('stats')}
             >
               AI &amp; WhatsApp Stats
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === 'analysis' ? 'active' : ''}`}
+              onClick={() => setActiveTab('analysis')}
+            >
+              Advanced Analysis
             </button>
           </nav>
 
@@ -1601,10 +1643,10 @@ export default function App() {
                                   setActiveCustomerId(null);
                                   setRfmFilter('all');
                                   setSegmentFilter('all');
-                                  setActiveTab('stats');
+                                  setActiveTab('analysis');
                                 }}
                               >
-                                Open full A–E stats
+                                Open Advanced Analysis
                               </button>
                             </>
                           ) : (
@@ -2105,14 +2147,24 @@ export default function App() {
 
             {/* Bottom Full-Width Card: Today's Visits */}
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div>
-                <h2 className="lp-serif" style={{ margin: 0, fontSize: '1.5rem', lineHeight: 1.1 }}>Today&apos;s visits</h2>
-                <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
-                  Every visit logged at this counter
-                  {todaysVisitEvents.length > 0
-                    ? ` (${todaysVisitEvents.length} bill${todaysVisitEvents.length === 1 ? '' : 's'} recorded in ledger today).`
-                    : '.'}
-                </p>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                <div>
+                  <h2 className="lp-serif" style={{ margin: 0, fontSize: '1.5rem', lineHeight: 1.1 }}>Today&apos;s visits</h2>
+                  <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
+                    Every visit logged at this counter
+                    {todaysVisitEvents.length > 0
+                      ? ` (${todaysVisitEvents.length} bill${todaysVisitEvents.length === 1 ? '' : 's'} recorded in ledger today).`
+                      : '.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  onClick={() => setActiveTab('analysis')}
+                >
+                  Open Advanced Analysis &rarr;
+                </button>
               </div>
 
               <div className="table-wrap">
@@ -2159,8 +2211,8 @@ export default function App() {
         );
       })()}
 
-      {/* ==================== AI & WHATSAPP STATS TAB ==================== */}
-      {user && activeCafe && activeTab === 'stats' && (() => {
+      {/* ==================== CAFE OWNER: ADVANCED ANALYSIS TAB (A–E) ==================== */}
+      {user && activeCafe && activeTab === 'analysis' && (() => {
         const salesSeries = activeReport?.sales?.available
           ? (salesGranularity === 'daily'
               ? activeReport.sales.daily.slice(-14).map((d) => ({
@@ -2220,70 +2272,77 @@ export default function App() {
 
         return (
         <>
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-label">Customers</div>
-              <div className="kpi-value tabular">{cafeCustomers.length}</div>
-              <div className="kpi-sub">{activeCafe.name}</div>
+          {/* Advanced Analysis Hero & Live Status */}
+          <div className="agency-hero" style={{ marginBottom: '4px' }}>
+            <div>
+              <div className="lp-eyebrow">ADVANCED ANALYSIS &bull; {activeCafe.name.toUpperCase()}</div>
+              <h1 className="lp-serif">Every number, explained simply.</h1>
+              <p>
+                Real sales, customer habits, 1–5 guest groups, repeat-visit trends, and coupon results from your live counter records (IST).
+              </p>
             </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Total Visits</div>
-              <div className="kpi-value tabular">{totalVisits}</div>
-              <div className="kpi-sub">Recorded at reception</div>
-            </div>
-            <div className="kpi-card mint">
-              <div className="kpi-label">Total Spend</div>
-              <div className="kpi-value tabular">&#8377;{totalRevenue.toLocaleString('en-IN')}</div>
-              <div className="kpi-sub">Tracked bills</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Est. WhatsApp Spend</div>
-              <div className="kpi-value tabular">&#8377;{totalWaCost.toFixed(2)}</div>
-              <div className="kpi-sub">Meta India rates</div>
-            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => handleRunCafeAnalytics(activeCafe)}
+              disabled={pythonBusy}
+            >
+              {pythonBusy ? 'Analyzing...' : activeReport ? 'Refresh report' : 'Load report'}
+            </button>
           </div>
 
-          {/* A–E Report Control Strip */}
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div className="af-header">
-              <div>
-                <h2 style={{ margin: 0, fontSize: '1.08rem' }}>
-                  Simple Business Report (A–E) &mdash; {activeCafe.name}
-                </h2>
-                <p className="muted" style={{ margin: '3px 0 0', fontSize: '0.8rem' }}>
-                  Plain-English sales, repeat-visit, guest group, and coupon numbers from your live counter records (IST).
-                </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+              <div className="lp-jump-pills" aria-label="Jump to analysis section">
+                <a href="#cafe-report-a" className="lp-jump-pill"><strong>A</strong> Sales</a>
+                <a href="#cafe-report-b" className="lp-jump-pill"><strong>B</strong> Customers</a>
+                <a href="#cafe-report-c" className="lp-jump-pill"><strong>C</strong> Guest groups</a>
+                <a href="#cafe-report-d" className="lp-jump-pill"><strong>D</strong> Come-back</a>
+                <a href="#cafe-report-e" className="lp-jump-pill"><strong>E</strong> Coupons</a>
               </div>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => handleRunCafeAnalytics(activeCafe)}
-                disabled={pythonBusy}
-              >
-                {pythonBusy ? 'Loading report...' : activeReport ? 'Refresh A–E Report' : 'Load A–E Report'}
-              </button>
+
+              {activeReport && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px', fontSize: '0.75rem' }}>
+                  <span className="badge badge-neutral">
+                    Updated {formatDateTimeIst(activeReport.analyzedAt)}
+                  </span>
+                  <span className={`badge tabular ${activeReport.dataReadiness.hasVisitLedger ? 'badge-success' : 'badge-warn'}`}>
+                    Bills logged: {activeReport.dataReadiness.visitCount}
+                  </span>
+                  <span className={`badge tabular ${activeReport.dataReadiness.hasCouponLedger ? 'badge-success' : 'badge-neutral'}`}>
+                    Coupons tracked: {activeReport.dataReadiness.couponCount}
+                  </span>
+                  <span className="badge badge-neutral tabular">
+                    Date span: {activeReport.dataReadiness.dateSpanDays} day{activeReport.dataReadiness.dateSpanDays === 1 ? '' : 's'}
+                  </span>
+                </div>
+              )}
             </div>
 
-            {activeReport && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px', fontSize: '0.75rem' }}>
-                <span className="badge badge-neutral">
-                  Updated {formatDateTimeIst(activeReport.analyzedAt)}
-                </span>
-                <span className={`badge tabular ${activeReport.dataReadiness.hasVisitLedger ? 'badge-success' : 'badge-warn'}`}>
-                  Bills logged: {activeReport.dataReadiness.visitCount}
-                </span>
-                <span className={`badge tabular ${activeReport.dataReadiness.hasCouponLedger ? 'badge-success' : 'badge-neutral'}`}>
-                  Coupons tracked: {activeReport.dataReadiness.couponCount}
-                </span>
-                <span className="badge badge-neutral tabular">
-                  Date span: {activeReport.dataReadiness.dateSpanDays} day{activeReport.dataReadiness.dateSpanDays === 1 ? '' : 's'}
-                </span>
+            {!activeReport && pythonBusy && (
+              <div className="af-empty">
+                Analyzing live records for <strong>{activeCafe.name}</strong>&hellip;
               </div>
             )}
 
-            {!activeReport && (
+            {!activeReport && !pythonBusy && analysisError && (
+              <div className="banner banner-error" role="alert">
+                <span>Could not load analysis: {analysisError}</span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  onClick={() => handleRunCafeAnalytics(activeCafe)}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {!activeReport && !pythonBusy && !analysisError && (
               <div className="af-empty">
-                Click <strong>Load A–E Report</strong> to see real sales charts, customer basics, 1–5 guest groups, come-back tracking, and WhatsApp coupon results for <strong>{activeCafe.name}</strong>.
+                Ready to analyze <strong>{activeCafe.name}</strong>. Click <strong>Load report</strong> to pull your latest numbers.
               </div>
             )}
 
@@ -2302,7 +2361,7 @@ export default function App() {
           {activeReport && (
             <>
               {/* A. Sales Tracking */}
-              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div id="cafe-report-a" className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px', scrollMarginTop: '84px' }}>
                 <div className="af-header">
                   <div>
                     <div className="af-title-row">
@@ -2417,7 +2476,7 @@ export default function App() {
               </div>
 
               {/* B. Customer Basics */}
-              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div id="cafe-report-b" className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', scrollMarginTop: '84px' }}>
                 <div>
                   <div className="af-title-row">
                     <span className="af-letter">B</span>
@@ -2465,7 +2524,7 @@ export default function App() {
               </div>
 
               {/* C. Guest Groups — Simple 1–5 Score (RFM) */}
-              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div id="cafe-report-c" className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', scrollMarginTop: '84px' }}>
                 <div className="af-header">
                   <div>
                     <div className="af-title-row">
@@ -2544,10 +2603,68 @@ export default function App() {
                     ))}
                   </div>
                 )}
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Customer</th>
+                        <th>Card ID</th>
+                        <th>Visits</th>
+                        <th>Total Spend</th>
+                        <th>R / F / M</th>
+                        <th>Group &amp; Next Step</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(() => {
+                        const rows =
+                          rfmFilter === 'all'
+                            ? activeReport.rfm.customers
+                            : activeReport.rfm.customers.filter((r) => r.segment === rfmFilter);
+                        if (rows.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={6} className="muted" style={{ textAlign: 'center', padding: '20px' }}>
+                                No guests in this group right now.
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return rows.map((rfmRow) => (
+                          <tr key={rfmRow.id}>
+                            <td style={{ fontWeight: 600 }}>{rfmRow.name}</td>
+                            <td className="tabular"><strong>#{rfmRow.loyaltyId}</strong></td>
+                            <td className="tabular">{rfmRow.visits}</td>
+                            <td className="tabular">{formatInr(rfmRow.totalSpentInr)}</td>
+                            <td>
+                              <span
+                                className="rfm-score-chip tabular"
+                                title={`Recency ${rfmRow.rScore}, Frequency ${rfmRow.fScore}, Money ${rfmRow.mScore} (Total ${rfmRow.rfmTotal}/15)`}
+                              >
+                                {rfmRow.rScore}/{rfmRow.fScore}/{rfmRow.mScore}
+                              </span>
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                <span className={`rfm-badge ${getRfmCss(rfmRow.segment)}`} style={{ alignSelf: 'flex-start' }}>
+                                  {rfmRow.segmentLabel}
+                                </span>
+                                <span className="muted" style={{ fontSize: '0.72rem' }}>
+                                  {rfmRow.suggestedAction}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        ));
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               {/* D. Come-Back Tracking */}
-              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div id="cafe-report-d" className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px', scrollMarginTop: '84px' }}>
                 <div>
                   <div className="af-title-row">
                     <span className="af-letter">D</span>
@@ -2706,7 +2823,7 @@ export default function App() {
               </div>
 
               {/* E. Offer & Coupon Results */}
-              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div id="cafe-report-e" className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', scrollMarginTop: '84px' }}>
                 <div>
                   <div className="af-title-row">
                     <span className="af-letter">E</span>
@@ -2718,8 +2835,15 @@ export default function App() {
                 </div>
 
                 {!activeReport.coupons.available ? (
-                  <div className="af-empty">
-                    Send an AI WhatsApp offer below to start tracking coupons sent, used at reception, bill sales, and net return.
+                  <div className="af-empty" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
+                    <span>Send an AI WhatsApp offer to start tracking coupons sent, used at reception, bill sales, and net return.</span>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setActiveTab('stats')}
+                    >
+                      Go to AI WhatsApp Campaigns &rarr;
+                    </button>
                   </div>
                 ) : (
                   <>
@@ -2796,6 +2920,35 @@ export default function App() {
               </div>
             </>
           )}
+        </>
+        );
+      })()}
+
+      {/* ==================== AI & WHATSAPP STATS TAB ==================== */}
+      {user && activeCafe && activeTab === 'stats' && (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi-card">
+              <div className="kpi-label">Customers</div>
+              <div className="kpi-value tabular">{cafeCustomers.length}</div>
+              <div className="kpi-sub">{activeCafe.name}</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Total Visits</div>
+              <div className="kpi-value tabular">{totalVisits}</div>
+              <div className="kpi-sub">Recorded at reception</div>
+            </div>
+            <div className="kpi-card mint">
+              <div className="kpi-label">Total Spend</div>
+              <div className="kpi-value tabular">&#8377;{totalRevenue.toLocaleString('en-IN')}</div>
+              <div className="kpi-sub">Tracked bills</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Est. WhatsApp Spend</div>
+              <div className="kpi-value tabular">&#8377;{totalWaCost.toFixed(2)}</div>
+              <div className="kpi-sub">Meta India rates</div>
+            </div>
+          </div>
 
           <div className="grid-2 grid-2-rev">
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
@@ -2908,15 +3061,20 @@ export default function App() {
             </div>
 
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.05rem' }}>AI WhatsApp Campaigns</h2>
                   <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
                     Send targeted offers — each send also creates a tracked coupon
                   </p>
                 </div>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRunCafeAnalytics(activeCafe)} disabled={pythonBusy}>
-                  {pythonBusy ? 'Analyzing...' : 'Refresh A–E'}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  onClick={() => setActiveTab('analysis')}
+                >
+                  Advanced Analysis &rarr;
                 </button>
               </div>
 
@@ -3030,8 +3188,7 @@ export default function App() {
             </div>
           </div>
         </>
-        );
-      })()}
+      )}
       </div>
 
       <footer className="portal-footer">
