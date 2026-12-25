@@ -6,7 +6,6 @@ import {
   User
 } from 'firebase/auth';
 import {
-  addDoc,
   collection,
   doc,
   onSnapshot,
@@ -24,18 +23,124 @@ import {
   OperationType
 } from './firebase';
 import {
+  AgencyAnalyticsReport,
+  CafeAnalyticsReport,
   CafeProfile,
   CafeStatus,
   CampaignMessage,
+  CouponRecord,
   Customer,
-  PythonAnalyticsReport
+  RfmSegmentKey,
+  VisitRecord
 } from './types';
 import LandingPage from './LandingPage';
 
 type TabId = 'agency' | 'reception' | 'stats';
 type SegmentFilter = 'all' | 'regular' | 'birthday' | 'inactive';
+type SalesGranularity = 'daily' | 'weekly' | 'monthly';
 
 const AGENCY_ADMIN_EMAIL = 'doshimeet08@gmail.com';
+
+const RFM_SEGMENTS_ORDER: { key: RfmSegmentKey; label: string; shortLabel: string; css: string }[] = [
+  { key: 'champions', label: 'Champions', shortLabel: 'Champions', css: 'rfm-champions' },
+  { key: 'loyal', label: 'Loyal', shortLabel: 'Loyal', css: 'rfm-loyal' },
+  { key: 'potential_loyalists', label: 'Potential loyalists', shortLabel: 'Potential', css: 'rfm-potential' },
+  { key: 'at_risk', label: 'At risk', shortLabel: 'At risk', css: 'rfm-at-risk' },
+  { key: 'lost', label: 'Lost', shortLabel: 'Lost', css: 'rfm-lost' }
+];
+
+function getRfmCss(seg: RfmSegmentKey): string {
+  return RFM_SEGMENTS_ORDER.find((s) => s.key === seg)?.css || 'rfm-all';
+}
+
+function getTrendBadge(status: AgencyAnalyticsReport['cafes'][number]['trendStatus']): {
+  label: string;
+  className: string;
+} {
+  switch (status) {
+    case 'growing':
+      return { label: 'Growing', className: 'badge badge-success' };
+    case 'stable':
+      return { label: 'Stable', className: 'badge badge-neutral' };
+    case 'declining':
+      return { label: 'Declining', className: 'badge badge-danger' };
+    default:
+      return { label: 'Needs more days', className: 'badge badge-warn' };
+  }
+}
+
+function formatInr(amount: number): string {
+  return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+}
+
+function formatDateTimeIst(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return `${new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata'
+  }).format(dt)} IST`;
+}
+
+function formatSalesBucketLabel(raw: string, granularity: SalesGranularity): string {
+  if (granularity === 'daily') {
+    const dt = new Date(`${raw}T00:00:00+05:30`);
+    if (Number.isNaN(dt.getTime())) return raw;
+    return new Intl.DateTimeFormat('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      timeZone: 'Asia/Kolkata'
+    }).format(dt);
+  }
+  if (granularity === 'monthly') {
+    const dt = new Date(`${raw}-01T00:00:00+05:30`);
+    if (Number.isNaN(dt.getTime())) return raw;
+    return new Intl.DateTimeFormat('en-IN', {
+      month: 'short',
+      year: '2-digit',
+      timeZone: 'Asia/Kolkata'
+    }).format(dt);
+  }
+  return raw.replace(/^\d{4}-/, '');
+}
+
+function formatTriggerLabel(trigger: string): string {
+  switch (trigger) {
+    case 'birthday':
+      return 'Birthday';
+    case 'winback':
+      return 'Win-Back';
+    case 'regular':
+      return 'Regular VIP';
+    case 'festival':
+      return 'Festival';
+    case 'welcome':
+      return 'Welcome';
+    default:
+      return trigger;
+  }
+}
+
+function parseFlatDiscountInr(offerText: string): number {
+  const match = offerText.match(/₹\s*([0-9]+(?:\.[0-9]+)?)\s*off/i);
+  if (!match) return 0;
+  const val = Number(match[1]);
+  if (!Number.isFinite(val) || val < 0 || val > 100000) return 0;
+  return val;
+}
+
+function getCohortCellStyle(pct: number): React.CSSProperties {
+  const clamped = Math.max(0, Math.min(100, pct));
+  const alpha = 0.08 + (clamped / 100) * 0.42;
+  return {
+    background: `rgba(110, 231, 183, ${alpha.toFixed(2)})`,
+    color: clamped >= 50 ? '#ecfdf5' : 'var(--ink)'
+  };
+}
 
 function getSegment(c: Customer): {
   key: 'birthday' | 'inactive' | 'regular' | 'new';
@@ -103,7 +208,10 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<'records' | 'stats'>('records');
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [messages, setMessages] = useState<CampaignMessage[]>([]);
-  const [pythonReport, setPythonReport] = useState<PythonAnalyticsReport | null>(null);
+  const [visits, setVisits] = useState<VisitRecord[]>([]);
+  const [coupons, setCoupons] = useState<CouponRecord[]>([]);
+  const [cafeReports, setCafeReports] = useState<Record<string, CafeAnalyticsReport>>({});
+  const [agencyReport, setAgencyReport] = useState<AgencyAnalyticsReport | null>(null);
 
   // Agency: Create Cafe Owner Account form
   const [newCafeName, setNewCafeName] = useState('');
@@ -126,14 +234,18 @@ export default function App() {
 
   // Stats & AI
   const [segmentFilter, setSegmentFilter] = useState<SegmentFilter>('all');
+  const [rfmFilter, setRfmFilter] = useState<'all' | RfmSegmentKey>('all');
+  const [salesGranularity, setSalesGranularity] = useState<SalesGranularity>('daily');
   const [festival, setFestival] = useState('diwali');
 
   const [busy, setBusy] = useState(false);
   const [pythonBusy, setPythonBusy] = useState(false);
+  const [agencyBusy, setAgencyBusy] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const isAgencyAdmin = (user?.email || '').toLowerCase() === AGENCY_ADMIN_EMAIL;
+  const isAgencyAdmin =
+    Boolean(user?.emailVerified) && (user?.email || '').toLowerCase() === AGENCY_ADMIN_EMAIL;
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -154,14 +266,20 @@ export default function App() {
     let unsubCafes: (() => void) | null = null;
     let unsubCusts: (() => void) | null = null;
     let unsubMsgs: (() => void) | null = null;
+    let unsubVisits: (() => void) | null = null;
+    let unsubCoupons: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
       unsubCafes?.();
       unsubCusts?.();
       unsubMsgs?.();
+      unsubVisits?.();
+      unsubCoupons?.();
       unsubCafes = null;
       unsubCusts = null;
       unsubMsgs = null;
+      unsubVisits = null;
+      unsubCoupons = null;
 
       setUser(currentUser);
       setAuthReady(true);
@@ -170,8 +288,26 @@ export default function App() {
         setCafes([]);
         setCustomers([]);
         setMessages([]);
-        setPythonReport(null);
+        setVisits([]);
+        setCoupons([]);
+        setCafeReports({});
+        setAgencyReport(null);
+        setRfmFilter('all');
         setActiveTab('agency');
+        return;
+      }
+
+      if (currentUser.emailVerified !== true) {
+        setCafes([]);
+        setCustomers([]);
+        setMessages([]);
+        setVisits([]);
+        setCoupons([]);
+        setCafeReports({});
+        setAgencyReport(null);
+        setRfmFilter('all');
+        setActiveTab('reception');
+        setErrorMsg('Please verify your Google email address before accessing your cafe dashboard.');
         return;
       }
 
@@ -232,6 +368,42 @@ export default function App() {
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
       );
+
+      const visitsQ = admin
+        ? query(collection(db, 'visits'))
+        : query(collection(db, 'visits'), where('ownerEmail', '==', email));
+
+      unsubVisits = onSnapshot(
+        visitsQ,
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<VisitRecord, 'id'>)
+            }))
+            .sort((a, b) => (b.visitedAt || b.createdAt).localeCompare(a.visitedAt || a.createdAt));
+          setVisits(rows);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'visits')
+      );
+
+      const couponsQ = admin
+        ? query(collection(db, 'coupons'))
+        : query(collection(db, 'coupons'), where('ownerEmail', '==', email));
+
+      unsubCoupons = onSnapshot(
+        couponsQ,
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<CouponRecord, 'id'>)
+            }))
+            .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
+          setCoupons(rows);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'coupons')
+      );
     });
 
     return () => {
@@ -239,6 +411,8 @@ export default function App() {
       unsubCafes?.();
       unsubCusts?.();
       unsubMsgs?.();
+      unsubVisits?.();
+      unsubCoupons?.();
     };
   }, []);
 
@@ -261,18 +435,41 @@ export default function App() {
     return messages.filter((m) => m.cafeId === activeCafe.id);
   }, [messages, activeCafe]);
 
+  const cafeVisits = useMemo(() => {
+    if (!activeCafe) return [];
+    return visits.filter((v) => v.cafeId === activeCafe.id);
+  }, [visits, activeCafe]);
+
+  const cafeCoupons = useMemo(() => {
+    if (!activeCafe) return [];
+    return coupons.filter((cp) => cp.cafeId === activeCafe.id);
+  }, [coupons, activeCafe]);
+
+  const activeReport = activeCafe ? cafeReports[activeCafe.id] || null : null;
+
+  const rfmByCustomerId = useMemo(() => {
+    const map = new Map<string, CafeAnalyticsReport['rfm']['customers'][number]>();
+    if (activeReport?.rfm?.customers) {
+      for (const row of activeReport.rfm.customers) {
+        map.set(row.id, row);
+      }
+    }
+    return map;
+  }, [activeReport]);
+
   const activeCustomer = useMemo(
     () => cafeCustomers.find((c) => c.id === activeCustomerId) || null,
     [cafeCustomers, activeCustomerId]
   );
 
-  const filteredCustomers = useMemo(
-    () =>
-      cafeCustomers.filter(
-        (c) => segmentFilter === 'all' || getSegment(c).key === segmentFilter
-      ),
-    [cafeCustomers, segmentFilter]
-  );
+  const filteredCustomers = useMemo(() => {
+    if (rfmFilter !== 'all' && activeReport) {
+      return cafeCustomers.filter((c) => rfmByCustomerId.get(c.id)?.segment === rfmFilter);
+    }
+    return cafeCustomers.filter(
+      (c) => segmentFilter === 'all' || getSegment(c).key === segmentFilter
+    );
+  }, [cafeCustomers, segmentFilter, rfmFilter, activeReport, rfmByCustomerId]);
 
   const filteredCafes = useMemo(() => {
     const q = cafeSearch.trim().toLowerCase();
@@ -586,13 +783,18 @@ export default function App() {
       }
 
       const initialBill = Math.max(0, Number(firstBillInput) || 0);
+      if (initialBill > 1000000) {
+        setErrorMsg('Bill amount must be ₹10,00,000 or less.');
+        return;
+      }
+
       const nowIso = new Date().toISOString();
       const payload: Omit<Customer, 'id'> = {
         ownerId: activeCafe.ownerId,
         ownerEmail: activeCafe.ownerEmail,
         cafeId: activeCafe.id,
         loyaltyId,
-        name: custName.trim(),
+        name: custName.trim().slice(0, 80),
         phone: cleanPhone,
         dob: custDob,
         cardType: 'physical',
@@ -606,12 +808,30 @@ export default function App() {
         createdAt: nowIso
       };
 
-      const docRef = await addDoc(collection(db, 'customers'), payload);
-      setActiveCustomerId(docRef.id);
-      setLookupQuery(loyaltyId);
+      const docRef = doc(collection(db, 'customers'));
+      const visitRef = doc(collection(db, 'visits'));
+      const batch = writeBatch(db);
+
+      batch.set(docRef, payload);
+      batch.set(visitRef, {
+        ownerId: activeCafe.ownerId,
+        ownerEmail: activeCafe.ownerEmail,
+        cafeId: activeCafe.id,
+        customerId: docRef.id,
+        customerName: payload.name,
+        loyaltyId,
+        grossAmountInr: initialBill,
+        discountAmountInr: 0,
+        netAmountInr: initialBill,
+        couponId: '',
+        isFirstVisit: true,
+        visitedAt: nowIso,
+        createdAt: nowIso
+      });
 
       if (custOptIn) {
-        await addDoc(collection(db, 'messages'), {
+        const msgRef = doc(collection(db, 'messages'));
+        batch.set(msgRef, {
           ownerId: activeCafe.ownerId,
           ownerEmail: activeCafe.ownerEmail,
           cafeId: activeCafe.id,
@@ -621,16 +841,20 @@ export default function App() {
           category: 'Utility',
           triggerType: 'verification',
           costInr: 0.14,
-          body: `Welcome to ${activeCafe.name}! Your Physical Card ID is ${loyaltyId}. Visit #1 (₹${initialBill}) recorded. Next: ${payload.activeOffer}`,
+          body: `Welcome to ${activeCafe.name}! Your Physical Card ID is ${loyaltyId}. Visit #1 (₹${initialBill}) recorded. Next: ${payload.activeOffer}`.slice(0, 500),
           createdAt: nowIso
         });
       }
 
+      await batch.commit();
+
+      setActiveCustomerId(docRef.id);
+      setLookupQuery(loyaltyId);
       setCustName('');
       setCustPhone('');
       setCustDob('');
       setCardIdInput('');
-      setBannerMsg(`Registered ${payload.name} with Card ID #${loyaltyId} and logged Visit #1 (₹${initialBill}).`);
+      setBannerMsg(`Registered ${payload.name} with Card ID #${loyaltyId} and logged Visit #1 (${formatInr(initialBill)}).`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to register customer.');
     } finally {
@@ -665,11 +889,26 @@ export default function App() {
     setErrorMsg(null);
     try {
       const bill = Math.max(0, Number(visitBillAmount) || 0);
-      const nextVisits = activeCustomer.visits + 1;
+      const couponToRedeem = redeemOffer
+        ? cafeCoupons.find((cp) => cp.customerId === activeCustomer.id && cp.status === 'issued') || null
+        : null;
+      const appliedDiscount = couponToRedeem
+        ? Math.max(0, Number(couponToRedeem.discountValueInr) || 0)
+        : 0;
+      const grossAmountInr = bill + appliedDiscount;
+      if (bill > 1000000 || grossAmountInr > 1000000) {
+        setErrorMsg('Bill amount must be ₹10,00,000 or less.');
+        return;
+      }
+
+      const nextVisits = Math.floor(activeCustomer.visits) + 1;
       const nextOffer = computeNextOffer(nextVisits);
       const nowIso = new Date().toISOString();
+      const visitRef = doc(collection(db, 'visits'));
+      const msgRef = doc(collection(db, 'messages'));
+      const batch = writeBatch(db);
 
-      await updateDoc(doc(db, 'customers', activeCustomer.id), {
+      batch.update(doc(db, 'customers', activeCustomer.id), {
         visits: nextVisits,
         totalSpentInr: activeCustomer.totalSpentInr + bill,
         lastVisitAt: nowIso,
@@ -677,16 +916,41 @@ export default function App() {
         offerRedeemed: redeemOffer ? false : activeCustomer.offerRedeemed
       });
 
-      const body = redeemOffer
-        ? `Visit #${nextVisits} logged at ${activeCafe.name} (Bill ₹${bill}) & offer redeemed! Next: ${nextOffer}`
-        : `Visit #${nextVisits} logged at ${activeCafe.name} (Bill ₹${bill}). Next: ${nextOffer}`;
-
-      await addDoc(collection(db, 'messages'), {
+      batch.set(visitRef, {
         ownerId: activeCafe.ownerId,
         ownerEmail: activeCafe.ownerEmail,
         cafeId: activeCafe.id,
         customerId: activeCustomer.id,
-        customerName: activeCustomer.name,
+        customerName: activeCustomer.name.slice(0, 80),
+        loyaltyId: activeCustomer.loyaltyId,
+        grossAmountInr,
+        discountAmountInr: appliedDiscount,
+        netAmountInr: bill,
+        couponId: couponToRedeem ? couponToRedeem.id : '',
+        isFirstVisit: false,
+        visitedAt: nowIso,
+        createdAt: nowIso
+      });
+
+      if (couponToRedeem) {
+        batch.update(doc(db, 'coupons', couponToRedeem.id), {
+          status: 'redeemed',
+          redeemedAt: nowIso,
+          redeemedVisitId: visitRef.id,
+          redeemedBillInr: bill
+        });
+      }
+
+      const body = couponToRedeem
+        ? `Visit #${nextVisits} logged at ${activeCafe.name} (Bill ₹${bill}) & offer redeemed! Next: ${nextOffer}`.slice(0, 500)
+        : `Visit #${nextVisits} logged at ${activeCafe.name} (Bill ₹${bill}). Next: ${nextOffer}`.slice(0, 500);
+
+      batch.set(msgRef, {
+        ownerId: activeCafe.ownerId,
+        ownerEmail: activeCafe.ownerEmail,
+        cafeId: activeCafe.id,
+        customerId: activeCustomer.id,
+        customerName: activeCustomer.name.slice(0, 80),
         loyaltyId: activeCustomer.loyaltyId,
         category: 'Utility',
         triggerType: 'verification',
@@ -695,7 +959,20 @@ export default function App() {
         createdAt: nowIso
       });
 
-      setBannerMsg(`Logged Visit #${nextVisits} for ${activeCustomer.name} (Card #${activeCustomer.loyaltyId}).`);
+      await batch.commit();
+
+      if (redeemOffer && couponToRedeem) {
+        const discountNote = appliedDiscount > 0 ? ` (${formatInr(appliedDiscount)} discount recorded)` : '';
+        setBannerMsg(
+          `Logged Visit #${nextVisits} for ${activeCustomer.name} (Card #${activeCustomer.loyaltyId}) & redeemed "${couponToRedeem.campaignName}"${discountNote}.`
+        );
+      } else if (redeemOffer && !couponToRedeem) {
+        setBannerMsg(
+          `Logged Visit #${nextVisits} for ${activeCustomer.name} (${formatInr(bill)}). No active WhatsApp coupon was found to redeem, so the visit was saved cleanly without a coupon.`
+        );
+      } else {
+        setBannerMsg(`Logged Visit #${nextVisits} for ${activeCustomer.name} (Card #${activeCustomer.loyaltyId}).`);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to log visit.');
     } finally {
@@ -703,7 +980,7 @@ export default function App() {
     }
   }
 
-  async function handleRunPythonAnalytics(targetCafe?: CafeProfile) {
+  async function handleRunCafeAnalytics(targetCafe?: CafeProfile) {
     const cafeToAnalyze = targetCafe || activeCafe;
     if (!cafeToAnalyze) return;
     const u = await ensureSignedIn();
@@ -713,30 +990,68 @@ export default function App() {
     setErrorMsg(null);
     try {
       const idToken = await u.getIdToken();
-      const targetCusts = customers.filter((c) => c.cafeId === cafeToAnalyze.id);
-      const targetMsgs = messages.filter((m) => m.cafeId === cafeToAnalyze.id);
-
-      const res = await fetch('/api/analytics', {
+      const res = await fetch('/api/analytics/cafe', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`
         },
-        body: JSON.stringify({
-          cafeName: cafeToAnalyze.name,
-          avgOrderInr: cafeToAnalyze.avgOrderInr,
-          customers: targetCusts,
-          messages: targetMsgs
-        })
+        body: JSON.stringify({ cafeId: cafeToAnalyze.id })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Python analytics failed');
-      setPythonReport(data as PythonAnalyticsReport);
-      setBannerMsg(`Python statistical report ready for ${cafeToAnalyze.name}.`);
+      const rawText = await res.text();
+      let data: Partial<CafeAnalyticsReport> & { error?: string; detail?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        throw new Error(data.error || data.detail || `Analytics request failed (HTTP ${res.status})`);
+      }
+      const report = data as CafeAnalyticsReport;
+      const cacheKey = report.cafeId || cafeToAnalyze.id;
+      setCafeReports((prev) => ({ ...prev, [cacheKey]: report }));
+      setBannerMsg(`A–E analytics report ready for ${cafeToAnalyze.name}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Python analytics error.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load café analytics report.');
     } finally {
       setPythonBusy(false);
+    }
+  }
+
+  async function handleRunAgencyAnalytics() {
+    if (!isAgencyAdmin) return;
+    const u = await ensureSignedIn();
+    if (!u) return;
+
+    setAgencyBusy(true);
+    setErrorMsg(null);
+    try {
+      const idToken = await u.getIdToken();
+      const res = await fetch('/api/analytics/agency', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({})
+      });
+      const rawText = await res.text();
+      let data: Partial<AgencyAnalyticsReport> & { error?: string; detail?: string } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        throw new Error(data.error || data.detail || `Agency analytics failed (HTTP ${res.status})`);
+      }
+      setAgencyReport(data as AgencyAnalyticsReport);
+      setBannerMsg('All-café A–F overview report updated.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load agency A–F report.');
+    } finally {
+      setAgencyBusy(false);
     }
   }
 
@@ -749,7 +1064,7 @@ export default function App() {
   ) {
     const targetCafe = overrideCafe || activeCafe;
     if (!targetCafe) return;
-    if (isCafePaused) {
+    if (!isAgencyAdmin && targetCafe.status === 'paused') {
       setErrorMsg('This cafe account is paused.');
       return;
     }
@@ -769,13 +1084,15 @@ export default function App() {
     setErrorMsg(null);
     try {
       const nowIso = new Date().toISOString();
+      const couponTriggerType: CouponRecord['triggerType'] =
+        triggerType === 'verification' ? 'welcome' : triggerType;
       const CHUNK_SIZE = 8;
 
       for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
         const chunk = targets.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
         for (const c of chunk) {
-          const body = buildBody(c, targetCafe.name);
+          const body = buildBody(c, targetCafe.name).slice(0, 500);
           batch.update(doc(db, 'customers', c.id), {
             activeOffer: body,
             offerRedeemed: false
@@ -786,7 +1103,7 @@ export default function App() {
             ownerEmail: targetCafe.ownerEmail,
             cafeId: targetCafe.id,
             customerId: c.id,
-            customerName: c.name,
+            customerName: c.name.slice(0, 80),
             loyaltyId: c.loyaltyId,
             category: 'Marketing',
             triggerType,
@@ -794,14 +1111,33 @@ export default function App() {
             body,
             createdAt: nowIso
           });
+          const couponRef = doc(collection(db, 'coupons'));
+          batch.set(couponRef, {
+            ownerId: targetCafe.ownerId,
+            ownerEmail: targetCafe.ownerEmail,
+            cafeId: targetCafe.id,
+            customerId: c.id,
+            customerName: c.name.slice(0, 80),
+            loyaltyId: c.loyaltyId,
+            campaignName: label.slice(0, 80),
+            triggerType: couponTriggerType,
+            offerText: body,
+            discountValueInr: parseFlatDiscountInr(body),
+            msgCostInr: 1.02,
+            status: 'issued',
+            issuedAt: nowIso,
+            redeemedAt: '',
+            redeemedVisitId: '',
+            redeemedBillInr: 0
+          });
         }
         await batch.commit();
       }
 
       setBannerMsg(
-        `AI queued ${targets.length} "${label}" WhatsApp message${
+        `AI queued ${targets.length} "${label}" WhatsApp offer${
           targets.length > 1 ? 's' : ''
-        } for ${targetCafe.name} (est. ₹${(targets.length * 1.02).toFixed(2)}).`
+        } & coupon${targets.length > 1 ? 's' : ''} for ${targetCafe.name} (est. ₹${(targets.length * 1.02).toFixed(2)}).`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to run AI trigger.');
@@ -894,7 +1230,8 @@ export default function App() {
                 onChange={(e) => {
                   setSelectedCafeId(e.target.value);
                   setActiveCustomerId(null);
-                  setPythonReport(null);
+                  setRfmFilter('all');
+                  setSegmentFilter('all');
                 }}
                 style={{ width: 'auto', padding: '5px 9px', fontSize: '0.76rem' }}
               >
@@ -969,7 +1306,10 @@ export default function App() {
         )}
 
         {/* ==================== AGENCY OWNER DASHBOARD ==================== */}
-        {user && isAgencyAdmin && activeTab === 'agency' && (
+        {user && isAgencyAdmin && activeTab === 'agency' && (() => {
+          const inspectedReport = inspectedCafe ? cafeReports[inspectedCafe.id] || null : null;
+
+          return (
           <>
             <div className="agency-hero">
               <div>
@@ -985,16 +1325,26 @@ export default function App() {
                   {busy ? 'Loading...' : 'Load 3 sample cafés'}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    if (inspectedCafe) handleRunPythonAnalytics(inspectedCafe);
-                  }}
-                  disabled={pythonBusy || !inspectedCafe}
-                >
-                  {pythonBusy ? 'Analyzing...' : 'Refresh Python stats'}
-                </button>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      if (inspectedCafe) handleRunCafeAnalytics(inspectedCafe);
+                    }}
+                    disabled={pythonBusy || !inspectedCafe}
+                  >
+                    {pythonBusy ? 'Analyzing...' : 'Refresh café stats'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleRunAgencyAnalytics}
+                    disabled={agencyBusy}
+                  >
+                    {agencyBusy ? 'Loading...' : agencyReport ? 'Refresh A–F report' : 'Load A–F Agency Report'}
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1108,7 +1458,7 @@ export default function App() {
                                     onClick={() => {
                                       setInspectCafeId(c.id);
                                       setInspectorTab('stats');
-                                      handleRunPythonAnalytics(c);
+                                      handleRunCafeAnalytics(c);
                                     }}
                                   >
                                     Stats
@@ -1166,8 +1516,8 @@ export default function App() {
                             className={inspectorTab === 'stats' ? 'active' : ''}
                             onClick={() => {
                               setInspectorTab('stats');
-                              if (!pythonReport || pythonReport.cafeName !== inspectedCafe.name) {
-                                handleRunPythonAnalytics(inspectedCafe);
+                              if (!cafeReports[inspectedCafe.id]) {
+                                handleRunCafeAnalytics(inspectedCafe);
                               }
                             }}
                           >
@@ -1211,32 +1561,55 @@ export default function App() {
                       ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.82rem' }}>
                           {pythonBusy ? (
-                            <div className="subcard muted" style={{ textAlign: 'center' }}>Running Python analytics...</div>
-                          ) : pythonReport && pythonReport.cafeName === inspectedCafe.name ? (
+                            <div className="subcard muted" style={{ textAlign: 'center' }}>Loading A–E analytics...</div>
+                          ) : inspectedReport ? (
                             <>
                               <div className="field-group cols-2">
                                 <div className="subcard">
                                   <div className="muted" style={{ fontSize: '0.72rem' }}>Repeat Rate</div>
-                                  <strong className="tabular" style={{ fontSize: '1.1rem', color: 'var(--accent)' }}>
-                                    {pythonReport.summary.repeatRatePct}%
+                                  <strong className="tabular" style={{ fontSize: '1.15rem', color: 'var(--accent)' }}>
+                                    {inspectedReport.customers.repeatPurchaseRatePct}%
                                   </strong>
                                 </div>
                                 <div className="subcard">
-                                  <div className="muted" style={{ fontSize: '0.72rem' }}>Mean Visits</div>
-                                  <strong className="tabular" style={{ fontSize: '1.1rem' }}>
-                                    {pythonReport.summary.meanVisitsPerCustomer}
+                                  <div className="muted" style={{ fontSize: '0.72rem' }}>Avg Visits / Guest</div>
+                                  <strong className="tabular" style={{ fontSize: '1.15rem' }}>
+                                    {inspectedReport.customers.avgVisitsPerCustomer}
                                   </strong>
                                 </div>
                               </div>
-                              <div className="subcard muted tabular">
-                                Birthdays: <strong style={{ color: 'var(--ink)' }}>{pythonReport.cohortCounts.birthday}</strong> &bull; Win-Back:{' '}
-                                <strong style={{ color: 'var(--ink)' }}>{pythonReport.cohortCounts.inactive}</strong> &bull; Regulars:{' '}
-                                <strong style={{ color: 'var(--ink)' }}>{pythonReport.cohortCounts.regular}</strong>
+                              <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                                <div className="muted" style={{ fontSize: '0.72rem' }}>Guest Groups (1–5 RFM Summary)</div>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                  {RFM_SEGMENTS_ORDER.map((seg) => (
+                                    <span key={seg.key} className={`rfm-badge tabular ${seg.css}`}>
+                                      {seg.shortLabel}: {inspectedReport.rfm.segmentCounts[seg.key]}
+                                    </span>
+                                  ))}
+                                </div>
                               </div>
+                              {!inspectedReport.dataReadiness.hasVisitLedger && (
+                                <div className="af-readiness-box" style={{ fontSize: '0.74rem' }}>
+                                  No bill-by-bill visit records logged yet for {inspectedCafe.name}. Log visits at reception to unlock sales charts and come-back cohorts.
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => {
+                                  setSelectedCafeId(inspectedCafe.id);
+                                  setActiveCustomerId(null);
+                                  setRfmFilter('all');
+                                  setSegmentFilter('all');
+                                  setActiveTab('stats');
+                                }}
+                              >
+                                Open full A–E stats
+                              </button>
                             </>
                           ) : (
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRunPythonAnalytics(inspectedCafe)}>
-                              Run Python Stats
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRunCafeAnalytics(inspectedCafe)}>
+                              Load A–E stats
                             </button>
                           )}
                         </div>
@@ -1310,6 +1683,164 @@ export default function App() {
               </div>
             </div>
 
+            {/* F · All-Café Overview */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div className="af-header">
+                <div>
+                  <div className="af-title-row">
+                    <span className="af-letter">F</span>
+                    <h2 style={{ margin: 0, fontSize: '1.08rem' }}>All-Caf&eacute; Overview</h2>
+                    {agencyReport && (
+                      <span className="badge badge-neutral">
+                        Updated {formatDateTimeIst(agencyReport.analyzedAt)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="muted" style={{ margin: '3px 0 0', fontSize: '0.79rem' }}>
+                    Compare every partner caf&eacute; side by side — sales, repeat visits, coupons used, and 30-day trend.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleRunAgencyAnalytics}
+                  disabled={agencyBusy || cafes.length === 0}
+                >
+                  {agencyBusy ? 'Loading report...' : agencyReport ? 'Refresh A–F Report' : 'Load A–F Agency Report'}
+                </button>
+              </div>
+
+              {!agencyReport ? (
+                <div className="af-empty">
+                  Click <strong>Load A–F Agency Report</strong> to compare all cafés using your live Firestore visit and coupon records. No numbers are estimated or filled in.
+                </div>
+              ) : (
+                <>
+                  {agencyReport.dataReadiness.warnings.length > 0 && (
+                    <div className="af-readiness-box">
+                      <strong>
+                        Data note ({agencyReport.dataReadiness.cafesWithVisitLedger} of {agencyReport.dataReadiness.totalCafes} cafés have bill-by-bill visit records):
+                      </strong>
+                      <ul>
+                        {agencyReport.dataReadiness.warnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="af-metrics-grid cols-6">
+                    <div className="af-metric">
+                      <span className="af-metric-label">Caf&eacute;s by status</span>
+                      <span className="af-metric-val tabular">{agencyReport.portfolio.totalCafes}</span>
+                      <span className="af-metric-sub tabular">
+                        {agencyReport.portfolio.activeCafes} active &bull; {agencyReport.portfolio.pilotCafes} pilot &bull; {agencyReport.portfolio.pausedCafes} paused
+                      </span>
+                    </div>
+                    <div className="af-metric highlight">
+                      <span className="af-metric-label">Total Sales</span>
+                      <span className="af-metric-val tabular">{formatInr(agencyReport.portfolio.totalRevenueInr)}</span>
+                      <span className="af-metric-sub tabular">{agencyReport.portfolio.totalCustomers} customers</span>
+                    </div>
+                    <div className="af-metric">
+                      <span className="af-metric-label">Avg Repeat Rate</span>
+                      <span className="af-metric-val tabular">{agencyReport.portfolio.avgRepeatRatePct}%</span>
+                      <span className="af-metric-sub">Across partner caf&eacute;s</span>
+                    </div>
+                    <div className="af-metric">
+                      <span className="af-metric-label">Coupons Used / Issued</span>
+                      <span className="af-metric-val tabular">
+                        {agencyReport.portfolio.totalCouponsRedeemed} / {agencyReport.portfolio.totalCouponsIssued}
+                      </span>
+                      <span className="af-metric-sub">WhatsApp offers tracked</span>
+                    </div>
+                    <div className={`af-metric ${agencyReport.portfolio.decliningCafeCount > 0 ? 'negative' : ''}`}>
+                      <span className="af-metric-label">Declining Caf&eacute;s</span>
+                      <span className="af-metric-val tabular">{agencyReport.portfolio.decliningCafeCount}</span>
+                      <span className="af-metric-sub">
+                        {agencyReport.portfolio.decliningCafeCount > 0 ? 'Needs owner follow-up' : 'None flagged'}
+                      </span>
+                    </div>
+                    <div className="af-metric">
+                      <span className="af-metric-label">WhatsApp Cost</span>
+                      <span className="af-metric-val tabular">&#8377;{agencyReport.portfolio.totalWhatsAppCostInr.toFixed(2)}</span>
+                      <span className="af-metric-sub">All messages combined</span>
+                    </div>
+                  </div>
+
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Caf&eacute;</th>
+                          <th>Status</th>
+                          <th>Sales</th>
+                          <th>Repeat Rate</th>
+                          <th>Coupons Issued / Used</th>
+                          <th>30d vs Prior 30d</th>
+                          <th>Trend</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {agencyReport.cafes.length === 0 ? (
+                          <tr>
+                            <td colSpan={7} className="muted" style={{ textAlign: 'center', padding: '22px' }}>
+                              No caf&eacute;s available in report.
+                            </td>
+                          </tr>
+                        ) : (
+                          agencyReport.cafes.map((row) => {
+                            const badge = getTrendBadge(row.trendStatus);
+                            return (
+                              <tr key={row.cafeId}>
+                                <td>
+                                  <div style={{ fontWeight: 600 }}>{row.cafeName}</div>
+                                  <div className="muted" style={{ fontSize: '0.73rem' }}>
+                                    {row.city} &bull; {row.totalCustomers} guests
+                                  </div>
+                                </td>
+                                <td>
+                                  <span className="badge badge-neutral" style={{ textTransform: 'capitalize' }}>
+                                    {row.status}
+                                  </span>
+                                </td>
+                                <td className="tabular">
+                                  <div style={{ fontWeight: 600 }}>{formatInr(row.totalRevenueInr)}</div>
+                                  <div className="muted" style={{ fontSize: '0.72rem' }}>
+                                    Avg bill {formatInr(row.avgOrderValueInr)}
+                                  </div>
+                                </td>
+                                <td className="tabular" style={{ fontWeight: 600 }}>{row.repeatRatePct}%</td>
+                                <td className="tabular">
+                                  {row.couponsIssued} sent / <strong>{row.couponsRedeemed}</strong> used
+                                </td>
+                                <td className="tabular" style={{ fontSize: '0.78rem' }}>
+                                  <div>{formatInr(row.recent30dRevenueInr)} vs {formatInr(row.prior30dRevenueInr)}</div>
+                                  {row.revenueChangePct !== null && (
+                                    <div style={{ color: row.revenueChangePct >= 0 ? 'var(--success)' : 'var(--danger)', fontSize: '0.72rem' }}>
+                                      {row.revenueChangePct >= 0 ? '+' : ''}{row.revenueChangePct}%
+                                    </div>
+                                  )}
+                                </td>
+                                <td>
+                                  <span className={badge.className}>{badge.label}</span>
+                                  {row.trendNote && (
+                                    <div className="muted" style={{ fontSize: '0.7rem', marginTop: '3px', maxWidth: '185px' }}>
+                                      {row.trendNote}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+
             {/* Bottom Full-Width Card: WhatsApp Activity by Café */}
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div>
@@ -1344,7 +1875,8 @@ export default function App() {
               )}
             </div>
           </>
-        )}
+          );
+        })()}
 
       {/* ==================== CAFE OWNER: RECEPTION & CUSTOMERS (NO QR) ==================== */}
       {user && activeCafe && activeTab === 'reception' && (() => {
@@ -1353,7 +1885,17 @@ export default function App() {
           .filter((c) => new Date(c.lastVisitAt || c.createdAt).toDateString() === todayStr)
           .sort((a, b) => (b.lastVisitAt || b.createdAt).localeCompare(a.lastVisitAt || a.createdAt));
 
+        const todaysVisitEvents = cafeVisits.filter(
+          (v) => new Date(v.visitedAt || v.createdAt).toDateString() === todayStr
+        );
+
+        const activeCustomerCoupon = activeCustomer
+          ? cafeCoupons.find((cp) => cp.customerId === activeCustomer.id && cp.status === 'issued') || null
+          : null;
+
         function getLastBill(cust: Customer): number {
+          const latestVisit = cafeVisits.find((v) => v.customerId === cust.id);
+          if (latestVisit) return latestVisit.netAmountInr;
           const latestMsg = cafeMessages.find(
             (m) => m.customerId === cust.id && m.triggerType === 'verification'
           );
@@ -1525,17 +2067,29 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="record-row" style={{ fontSize: '0.8rem' }}>
+                    <div className="record-row" style={{ fontSize: '0.8rem', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
                       <span>
                         <strong>Active Offer: </strong>
                         <span className="muted">{activeCustomer.activeOffer}</span>
                       </span>
+                      {activeCustomerCoupon ? (
+                        <span className="badge badge-success" style={{ fontSize: '0.68rem' }}>
+                          Tracked coupon ready: {activeCustomerCoupon.campaignName}
+                          {activeCustomerCoupon.discountValueInr > 0
+                            ? ` (${formatInr(activeCustomerCoupon.discountValueInr)} off)`
+                            : ''}
+                        </span>
+                      ) : (
+                        <span className="muted" style={{ fontSize: '0.72rem' }}>
+                          No issued WhatsApp coupon yet — &ldquo;Add Visit + Redeem&rdquo; will still log the visit cleanly.
+                        </span>
+                      )}
                     </div>
 
                     <div className="field-group cols-3" style={{ alignItems: 'end' }}>
                       <div>
                         <label className="field-label" htmlFor="visitBillAmount">Bill amount (&#8377;)</label>
-                        <input id="visitBillAmount" type="number" min={0} step={10} value={visitBillAmount} onChange={(e) => setVisitBillAmount(e.target.value)} />
+                        <input id="visitBillAmount" type="number" min={0} max={1000000} step={10} value={visitBillAmount} onChange={(e) => setVisitBillAmount(e.target.value)} />
                       </div>
                       <button type="button" className="btn btn-secondary" disabled={busy || isCafePaused} onClick={() => handleLogRepeatVisit(false)}>
                         Add Visit (+1)
@@ -1554,7 +2108,10 @@ export default function App() {
               <div>
                 <h2 className="lp-serif" style={{ margin: 0, fontSize: '1.5rem', lineHeight: 1.1 }}>Today&apos;s visits</h2>
                 <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.78rem' }}>
-                  Every visit logged at this counter.
+                  Every visit logged at this counter
+                  {todaysVisitEvents.length > 0
+                    ? ` (${todaysVisitEvents.length} bill${todaysVisitEvents.length === 1 ? '' : 's'} recorded in ledger today).`
+                    : '.'}
                 </p>
               </div>
 
@@ -1603,7 +2160,65 @@ export default function App() {
       })()}
 
       {/* ==================== AI & WHATSAPP STATS TAB ==================== */}
-      {user && activeCafe && activeTab === 'stats' && (
+      {user && activeCafe && activeTab === 'stats' && (() => {
+        const salesSeries = activeReport?.sales?.available
+          ? (salesGranularity === 'daily'
+              ? activeReport.sales.daily.slice(-14).map((d) => ({
+                  key: d.date,
+                  label: formatSalesBucketLabel(d.date, 'daily'),
+                  revenueInr: d.revenueInr,
+                  transactions: d.transactions
+                }))
+              : salesGranularity === 'weekly'
+              ? activeReport.sales.weekly.slice(-12).map((w) => ({
+                  key: w.week,
+                  label: formatSalesBucketLabel(w.week, 'weekly'),
+                  revenueInr: w.revenueInr,
+                  transactions: w.transactions
+                }))
+              : activeReport.sales.monthly.slice(-12).map((m) => ({
+                  key: m.month,
+                  label: formatSalesBucketLabel(m.month, 'monthly'),
+                  revenueInr: m.revenueInr,
+                  transactions: m.transactions
+                })))
+          : [];
+        const maxSalesBar = Math.max(1, ...salesSeries.map((pt) => pt.revenueInr));
+        const maxBestDayRev = Math.max(
+          1,
+          ...(activeReport?.sales?.bestDays || []).map((d) => d.revenueInr)
+        );
+        const maxInactiveCount = Math.max(
+          1,
+          ...(activeReport?.retention?.inactiveBuckets || []).map((b) => b.count)
+        );
+        const maxTrendVisits = Math.max(
+          1,
+          ...(activeReport?.retention?.firstTimeVsRepeatTrend || []).map(
+            (t) => t.firstTimeVisits + t.repeatVisits
+          )
+        );
+        const cohortOffsets = Array.from(
+          new Set(
+            (activeReport?.retention?.monthlyCohorts || []).flatMap((c) =>
+              c.retentionByMonth.map((cell) => cell.monthOffset)
+            )
+          )
+        ).sort((a, b) => a - b);
+
+        const scoringMethodBadge =
+          activeReport?.rfm.scoringMethod === 'quantile_1_5'
+            ? { label: 'Equal-group 1–5 score', cls: 'badge badge-success' }
+            : activeReport?.rfm.scoringMethod === 'rule_1_5'
+            ? { label: 'Simple starter rules (1–5)', cls: 'badge badge-warn' }
+            : { label: 'More guest data needed', cls: 'badge badge-neutral' };
+
+        const selectedRfmMeta =
+          rfmFilter !== 'all'
+            ? activeReport?.rfm.segmentMeta.find((m) => m.key === rfmFilter) || null
+            : null;
+
+        return (
         <>
           <div className="kpi-grid">
             <div className="kpi-card">
@@ -1628,13 +2243,569 @@ export default function App() {
             </div>
           </div>
 
+          {/* A–E Report Control Strip */}
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div className="af-header">
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.08rem' }}>
+                  Simple Business Report (A–E) &mdash; {activeCafe.name}
+                </h2>
+                <p className="muted" style={{ margin: '3px 0 0', fontSize: '0.8rem' }}>
+                  Plain-English sales, repeat-visit, guest group, and coupon numbers from your live counter records (IST).
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => handleRunCafeAnalytics(activeCafe)}
+                disabled={pythonBusy}
+              >
+                {pythonBusy ? 'Loading report...' : activeReport ? 'Refresh A–E Report' : 'Load A–E Report'}
+              </button>
+            </div>
+
+            {activeReport && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px', fontSize: '0.75rem' }}>
+                <span className="badge badge-neutral">
+                  Updated {formatDateTimeIst(activeReport.analyzedAt)}
+                </span>
+                <span className={`badge tabular ${activeReport.dataReadiness.hasVisitLedger ? 'badge-success' : 'badge-warn'}`}>
+                  Bills logged: {activeReport.dataReadiness.visitCount}
+                </span>
+                <span className={`badge tabular ${activeReport.dataReadiness.hasCouponLedger ? 'badge-success' : 'badge-neutral'}`}>
+                  Coupons tracked: {activeReport.dataReadiness.couponCount}
+                </span>
+                <span className="badge badge-neutral tabular">
+                  Date span: {activeReport.dataReadiness.dateSpanDays} day{activeReport.dataReadiness.dateSpanDays === 1 ? '' : 's'}
+                </span>
+              </div>
+            )}
+
+            {!activeReport && (
+              <div className="af-empty">
+                Click <strong>Load A–E Report</strong> to see real sales charts, customer basics, 1–5 guest groups, come-back tracking, and WhatsApp coupon results for <strong>{activeCafe.name}</strong>.
+              </div>
+            )}
+
+            {activeReport && activeReport.dataReadiness.warnings.length > 0 && (
+              <div className="af-readiness-box">
+                <strong>Good to know before reading these numbers:</strong>
+                <ul>
+                  {activeReport.dataReadiness.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {activeReport && (
+            <>
+              {/* A. Sales Tracking */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div className="af-header">
+                  <div>
+                    <div className="af-title-row">
+                      <span className="af-letter">A</span>
+                      <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Sales Tracking</h2>
+                    </div>
+                    <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
+                      Real bills logged at reception — no estimates or guesses.
+                    </p>
+                  </div>
+                  {activeReport.sales.available && (
+                    <div className="segmented" role="group" aria-label="Sales chart timeframe">
+                      {(['daily', 'weekly', 'monthly'] as const).map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          className={salesGranularity === g ? 'active' : ''}
+                          onClick={() => setSalesGranularity(g)}
+                        >
+                          {g === 'daily' ? 'Daily' : g === 'weekly' ? 'Weekly' : 'Monthly'}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {!activeReport.sales.available ? (
+                  <div className="af-empty">
+                    Log visits at reception to unlock daily, weekly &amp; monthly sales charts.
+                  </div>
+                ) : (
+                  <>
+                    <div className="af-metrics-grid cols-5">
+                      <div className="af-metric highlight">
+                        <span className="af-metric-label">Total Sales (Net)</span>
+                        <span className="af-metric-val tabular">{formatInr(activeReport.sales.totalRevenueInr)}</span>
+                        <span className="af-metric-sub tabular">Gross {formatInr(activeReport.sales.totalGrossInr)}</span>
+                      </div>
+                      <div className="af-metric">
+                        <span className="af-metric-label">Avg Bill (AOV)</span>
+                        <span className="af-metric-val tabular">{formatInr(activeReport.sales.avgOrderValueInr)}</span>
+                        <span className="af-metric-sub">Per visit bill</span>
+                      </div>
+                      <div className="af-metric">
+                        <span className="af-metric-label">Bills Logged</span>
+                        <span className="af-metric-val tabular">{activeReport.sales.totalTransactions}</span>
+                        <span className="af-metric-sub">In visit ledger</span>
+                      </div>
+                      <div className={`af-metric ${activeReport.sales.salesGrowthPct !== null && activeReport.sales.salesGrowthPct < 0 ? 'negative' : ''}`}>
+                        <span className="af-metric-label">Sales Growth</span>
+                        <span className="af-metric-val tabular">
+                          {activeReport.sales.salesGrowthPct === null
+                            ? '—'
+                            : `${activeReport.sales.salesGrowthPct >= 0 ? '+' : ''}${activeReport.sales.salesGrowthPct}%`}
+                        </span>
+                        <span className="af-metric-sub">
+                          {activeReport.sales.salesGrowthPct === null ? 'Needs more days' : 'vs earlier period'}
+                        </span>
+                      </div>
+                      <div className="af-metric">
+                        <span className="af-metric-label">Discounts Given</span>
+                        <span className="af-metric-val tabular">{formatInr(activeReport.sales.totalDiscountInr)}</span>
+                        <span className="af-metric-sub">Recorded on coupons</span>
+                      </div>
+                    </div>
+
+                    {salesSeries.length > 0 && (
+                      <div className="af-bar-chart" role="img" aria-label={`${salesGranularity} sales bar chart`}>
+                        {salesSeries.map((pt) => {
+                          const heightPct = Math.max(pt.revenueInr > 0 ? 6 : 2, Math.round((pt.revenueInr / maxSalesBar) * 100));
+                          return (
+                            <div
+                              key={pt.key}
+                              className="af-bar-col"
+                              title={`${pt.label}: ${formatInr(pt.revenueInr)} (${pt.transactions} bill${pt.transactions === 1 ? '' : 's'})`}
+                            >
+                              <span className="af-bar-val tabular">{formatInr(pt.revenueInr)}</span>
+                              <div className="af-bar-rail">
+                                <div className="af-bar-fill" style={{ height: `${heightPct}%` }} />
+                              </div>
+                              <span className="af-bar-lbl">{pt.label}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {activeReport.sales.bestDays.length > 0 && (
+                      <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        <strong style={{ fontSize: '0.84rem' }}>Best-performing days of the week</strong>
+                        <div className="af-hlist">
+                          {activeReport.sales.bestDays.map((d) => {
+                            const pct = Math.max(d.revenueInr > 0 ? 5 : 0, Math.round((d.revenueInr / maxBestDayRev) * 100));
+                            return (
+                              <div key={d.day} className="af-hrow">
+                                <span style={{ fontWeight: 600 }}>{d.day}</span>
+                                <div className="af-htrack">
+                                  <div className="af-hfill-repeat" style={{ width: `${pct}%` }} />
+                                </div>
+                                <span className="tabular" style={{ textAlign: 'right' }}>
+                                  {formatInr(d.revenueInr)}{' '}
+                                  <span className="muted">({d.transactions})</span>
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* B. Customer Basics */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <div className="af-title-row">
+                    <span className="af-letter">B</span>
+                    <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Customer Basics</h2>
+                  </div>
+                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
+                    Quick snapshot of how many guests you have and how often they come back.
+                  </p>
+                </div>
+
+                <div className="af-metrics-grid cols-6">
+                  <div className="af-metric">
+                    <span className="af-metric-label">Total Guests</span>
+                    <span className="af-metric-val tabular">{activeReport.customers.totalCustomers}</span>
+                    <span className="af-metric-sub tabular">{activeReport.customers.lifetimeVisits} lifetime visits</span>
+                  </div>
+                  <div className="af-metric">
+                    <span className="af-metric-label">New (Last 30d)</span>
+                    <span className="af-metric-val tabular">{activeReport.customers.newCustomersLast30d}</span>
+                    <span className="af-metric-sub">Joined recently</span>
+                  </div>
+                  <div className="af-metric">
+                    <span className="af-metric-label">Returning Guests</span>
+                    <span className="af-metric-val tabular">{activeReport.customers.returningCustomers}</span>
+                    <span className="af-metric-sub">2 or more visits</span>
+                  </div>
+                  <div className="af-metric highlight">
+                    <span className="af-metric-label">Repeat Rate</span>
+                    <span className="af-metric-val tabular">{activeReport.customers.repeatPurchaseRatePct}%</span>
+                    <span className="af-metric-sub">Come back at least once</span>
+                  </div>
+                  <div className="af-metric">
+                    <span className="af-metric-label">Avg Visits</span>
+                    <span className="af-metric-val tabular">{activeReport.customers.avgVisitsPerCustomer}</span>
+                    <span className="af-metric-sub tabular">Median: {activeReport.customers.medianVisitsPerCustomer}</span>
+                  </div>
+                  <div className="af-metric">
+                    <span className="af-metric-label">Avg Spend</span>
+                    <span className="af-metric-val tabular">{formatInr(activeReport.customers.avgSpendPerCustomerInr)}</span>
+                    <span className="af-metric-sub tabular">
+                      {activeReport.customers.physicalCardMembers} card &bull; {activeReport.customers.qrMembers} QR
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* C. Guest Groups — Simple 1–5 Score (RFM) */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div className="af-header">
+                  <div>
+                    <div className="af-title-row">
+                      <span className="af-letter">C</span>
+                      <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Guest Groups &mdash; Simple 1–5 Score (RFM)</h2>
+                      <span className={scoringMethodBadge.cls}>{scoringMethodBadge.label}</span>
+                    </div>
+                    <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
+                      {activeReport.rfm.note || 'Click any group below to filter your customer list and see what to send them next.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rfm-legend">
+                  <div className="rfm-legend-item">
+                    <strong>R &middot; Recency (1–5):</strong> How recently they visited. <strong>5</strong> = visited just now, <strong>1</strong> = long time ago.
+                  </div>
+                  <div className="rfm-legend-item">
+                    <strong>F &middot; Frequency (1–5):</strong> How often they come. <strong>5</strong> = regular guest, <strong>1</strong> = visited once.
+                  </div>
+                  <div className="rfm-legend-item">
+                    <strong>M &middot; Money (1–5):</strong> Total spend so far. <strong>5</strong> = top spender, <strong>1</strong> = lowest spend.
+                  </div>
+                </div>
+
+                <div className="rfm-pills" role="group" aria-label="Filter customers by RFM guest group">
+                  <button
+                    type="button"
+                    className={`rfm-pill rfm-all ${rfmFilter === 'all' ? 'selected' : ''}`}
+                    onClick={() => setRfmFilter('all')}
+                  >
+                    All guests
+                    <span className="rfm-pill-count tabular">{activeReport.rfm.customers.length}</span>
+                  </button>
+                  {RFM_SEGMENTS_ORDER.map((seg) => {
+                    const count = activeReport.rfm.segmentCounts[seg.key];
+                    return (
+                      <button
+                        key={seg.key}
+                        type="button"
+                        className={`rfm-pill ${seg.css} ${rfmFilter === seg.key ? 'selected' : ''}`}
+                        onClick={() => {
+                          setRfmFilter(seg.key);
+                          setSegmentFilter('all');
+                        }}
+                      >
+                        {seg.label}
+                        <span className="rfm-pill-count tabular">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedRfmMeta ? (
+                  <div className="subcard" style={{ fontSize: '0.8rem', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                    <div>
+                      <strong>{selectedRfmMeta.label}:</strong>{' '}
+                      <span className="muted">{selectedRfmMeta.meaning}</span>{' '}
+                      <span style={{ color: 'var(--accent)' }}>Next step: {selectedRfmMeta.suggestedAction}</span>
+                    </div>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRfmFilter('all')}>
+                      Clear filter
+                    </button>
+                  </div>
+                ) : activeReport.rfm.segmentMeta.length > 0 && (
+                  <div className="field-group cols-3" style={{ gap: '8px' }}>
+                    {activeReport.rfm.segmentMeta.map((meta) => (
+                      <div key={meta.key} className="subcard" style={{ padding: '10px 12px', fontSize: '0.75rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                          <span className={`rfm-badge ${getRfmCss(meta.key)}`}>{meta.label}</span>
+                          <span className="muted tabular">{activeReport.rfm.segmentCounts[meta.key]}</span>
+                        </div>
+                        <div className="muted" style={{ marginBottom: '2px' }}>{meta.meaning}</div>
+                        <div style={{ color: 'var(--accent)', fontWeight: 500 }}>Try: {meta.suggestedAction}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* D. Come-Back Tracking */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div>
+                  <div className="af-title-row">
+                    <span className="af-letter">D</span>
+                    <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Come-Back Tracking</h2>
+                  </div>
+                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
+                    How quickly guests return, who has gone quiet, and whether regulars are staying month after month.
+                  </p>
+                </div>
+
+                <div className="af-metrics-grid cols-3">
+                  <div className="af-metric highlight">
+                    <span className="af-metric-label">Repeat Visit Rate</span>
+                    <span className="af-metric-val tabular">{activeReport.retention.repeatVisitRatePct}%</span>
+                    <span className="af-metric-sub">Guests who returned 2+ times</span>
+                  </div>
+                  <div className="af-metric">
+                    <span className="af-metric-label">Avg Gap Between Visits</span>
+                    <span className="af-metric-val tabular">
+                      {activeReport.retention.avgVisitIntervalDays === null
+                        ? '—'
+                        : `${activeReport.retention.avgVisitIntervalDays} days`}
+                    </span>
+                    <span className="af-metric-sub">
+                      {activeReport.retention.avgVisitIntervalDays === null ? 'Needs repeat bills' : 'Mean gap'}
+                    </span>
+                  </div>
+                  <div className="af-metric">
+                    <span className="af-metric-label">Typical (Median) Gap</span>
+                    <span className="af-metric-val tabular">
+                      {activeReport.retention.medianVisitIntervalDays === null
+                        ? '—'
+                        : `${activeReport.retention.medianVisitIntervalDays} days`}
+                    </span>
+                    <span className="af-metric-sub">
+                      {activeReport.retention.medianVisitIntervalDays === null ? 'Needs repeat bills' : 'Middle value'}
+                    </span>
+                  </div>
+                </div>
+
+                {activeReport.retention.inactiveBuckets.length > 0 && (
+                  <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <strong style={{ fontSize: '0.84rem' }}>Time since each guest&apos;s last visit</strong>
+                    <div className="af-hlist">
+                      {activeReport.retention.inactiveBuckets.map((b) => {
+                        const pct = Math.max(b.count > 0 ? 6 : 0, Math.round((b.count / maxInactiveCount) * 100));
+                        return (
+                          <div key={b.label} className="af-hrow">
+                            <span>{b.label}</span>
+                            <div className="af-htrack">
+                              <div className="af-hfill-repeat" style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="tabular" style={{ textAlign: 'right' }}>
+                              <strong>{b.count}</strong> guest{b.count === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {!activeReport.retention.available ? (
+                  <div className="af-empty">
+                    Log more visits over time at reception to unlock visit gaps, first-time vs repeat trends, and monthly come-back cohorts.
+                  </div>
+                ) : (
+                  <div className="grid-2">
+                    <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                        <strong style={{ fontSize: '0.84rem' }}>First-time vs Repeat Visits</strong>
+                        <span className="muted" style={{ fontSize: '0.72rem' }}>
+                          <span className="af-legend-dot" style={{ background: 'rgba(158, 188, 176, 0.5)' }} />
+                          First-time{' '}
+                          <span className="af-legend-dot" style={{ background: 'var(--accent)', marginLeft: '8px' }} />
+                          Repeat
+                        </span>
+                      </div>
+                      {activeReport.retention.firstTimeVsRepeatTrend.length === 0 ? (
+                        <div className="muted" style={{ fontSize: '0.78rem' }}>No monthly visit trend yet.</div>
+                      ) : (
+                        <div className="af-hlist">
+                          {activeReport.retention.firstTimeVsRepeatTrend.map((t) => {
+                            const firstPct = Math.round((t.firstTimeVisits / maxTrendVisits) * 100);
+                            const repeatPct = Math.round((t.repeatVisits / maxTrendVisits) * 100);
+                            return (
+                              <div key={t.month} className="af-hrow">
+                                <span className="tabular">{formatSalesBucketLabel(t.month, 'monthly')}</span>
+                                <div className="af-htrack">
+                                  <div className="af-hfill-first" style={{ width: `${firstPct}%` }} title={`First-time: ${t.firstTimeVisits}`} />
+                                  <div className="af-hfill-repeat" style={{ width: `${repeatPct}%` }} title={`Repeat: ${t.repeatVisits}`} />
+                                </div>
+                                <span className="tabular" style={{ textAlign: 'right', fontSize: '0.74rem' }}>
+                                  {t.firstTimeVisits} new / <strong>{t.repeatVisits}</strong> rep
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <strong style={{ fontSize: '0.84rem' }}>Monthly Come-Back Cohorts</strong>
+                      {activeReport.retention.monthlyCohorts.length === 0 ? (
+                        <div className="muted" style={{ fontSize: '0.78rem' }}>More months of visit data are needed for cohort rows.</div>
+                      ) : (
+                        <div className="table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Joined</th>
+                                <th>Guests</th>
+                                {cohortOffsets.map((off) => (
+                                  <th key={off} style={{ textAlign: 'center' }}>
+                                    {off === 0 ? 'Mo 0' : `+${off}m`}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {activeReport.retention.monthlyCohorts.map((coh) => (
+                                <tr key={coh.cohortMonth}>
+                                  <td className="tabular">{formatSalesBucketLabel(coh.cohortMonth, 'monthly')}</td>
+                                  <td className="tabular" style={{ fontWeight: 600 }}>{coh.cohortSize}</td>
+                                  {cohortOffsets.map((off) => {
+                                    const cell = coh.retentionByMonth.find((c) => c.monthOffset === off);
+                                    if (!cell) {
+                                      return (
+                                        <td key={off} className="muted" style={{ textAlign: 'center', fontSize: '0.72rem' }}>
+                                          &mdash;
+                                        </td>
+                                      );
+                                    }
+                                    return (
+                                      <td key={off} style={{ padding: '6px 4px' }}>
+                                        <div
+                                          className="cohort-cell tabular"
+                                          style={getCohortCellStyle(cell.retentionPct)}
+                                          title={`${cell.activeCustomers} of ${coh.cohortSize} guests returned`}
+                                        >
+                                          {cell.retentionPct}%
+                                        </div>
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* E. Offer & Coupon Results */}
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <div className="af-title-row">
+                    <span className="af-letter">E</span>
+                    <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Offer &amp; Coupon Results</h2>
+                  </div>
+                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
+                    See which WhatsApp offers brought guests back and what they actually spent after discounts and message cost.
+                  </p>
+                </div>
+
+                {!activeReport.coupons.available ? (
+                  <div className="af-empty">
+                    Send an AI WhatsApp offer below to start tracking coupons sent, used at reception, bill sales, and net return.
+                  </div>
+                ) : (
+                  <>
+                    <div className="af-metrics-grid cols-7">
+                      <div className="af-metric">
+                        <span className="af-metric-label">Coupons Sent</span>
+                        <span className="af-metric-val tabular">{activeReport.coupons.couponsIssued}</span>
+                        <span className="af-metric-sub">Offers issued</span>
+                      </div>
+                      <div className="af-metric">
+                        <span className="af-metric-label">Coupons Used</span>
+                        <span className="af-metric-val tabular">{activeReport.coupons.couponsRedeemed}</span>
+                        <span className="af-metric-sub">Redeemed at counter</span>
+                      </div>
+                      <div className="af-metric">
+                        <span className="af-metric-label">Usage Rate</span>
+                        <span className="af-metric-val tabular">{activeReport.coupons.redemptionRatePct}%</span>
+                        <span className="af-metric-sub">Used ÷ sent</span>
+                      </div>
+                      <div className="af-metric">
+                        <span className="af-metric-label">Bill Sales Linked</span>
+                        <span className="af-metric-val tabular">{formatInr(activeReport.coupons.redemptionRevenueInr)}</span>
+                        <span className="af-metric-sub">Net bills collected</span>
+                      </div>
+                      <div className="af-metric">
+                        <span className="af-metric-label">Discount Given</span>
+                        <span className="af-metric-val tabular">{formatInr(activeReport.coupons.totalDiscountGivenInr)}</span>
+                        <span className="af-metric-sub">Flat discounts recorded</span>
+                      </div>
+                      <div className="af-metric">
+                        <span className="af-metric-label">WhatsApp Cost</span>
+                        <span className="af-metric-val tabular">&#8377;{activeReport.coupons.totalMessageCostInr.toFixed(2)}</span>
+                        <span className="af-metric-sub">Marketing sends</span>
+                      </div>
+                      <div className={`af-metric ${activeReport.coupons.netAttributedRevenueInr < 0 ? 'negative' : 'highlight'}`}>
+                        <span className="af-metric-label">Net Return</span>
+                        <span className="af-metric-val tabular">{formatInr(activeReport.coupons.netAttributedRevenueInr)}</span>
+                        <span className="af-metric-sub">Sales minus cost &amp; disc.</span>
+                      </div>
+                    </div>
+
+                    {activeReport.coupons.campaigns.length > 0 && (
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Campaign</th>
+                              <th>Sent</th>
+                              <th>Used</th>
+                              <th>Usage Rate</th>
+                              <th>Bill Sales</th>
+                              <th>Discount</th>
+                              <th>WA Cost</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {activeReport.coupons.campaigns.map((camp) => (
+                              <tr key={camp.triggerType}>
+                                <td style={{ fontWeight: 600 }}>{formatTriggerLabel(camp.triggerType)}</td>
+                                <td className="tabular">{camp.issued}</td>
+                                <td className="tabular">{camp.redeemed}</td>
+                                <td className="tabular">{camp.redemptionRatePct}%</td>
+                                <td className="tabular">{formatInr(camp.revenueInr)}</td>
+                                <td className="tabular">{formatInr(camp.discountInr)}</td>
+                                <td className="tabular">&#8377;{camp.msgCostInr.toFixed(2)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </>
+          )}
+
           <div className="grid-2 grid-2-rev">
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Customer Records &amp; Segments</h2>
                   <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
-                    Grouped automatically by visit frequency &amp; birthday
+                    {rfmFilter !== 'all' && activeReport
+                      ? `Showing RFM group: ${RFM_SEGMENTS_ORDER.find((s) => s.key === rfmFilter)?.label || rfmFilter}`
+                      : 'Grouped automatically by visit frequency, birthday & 1–5 RFM score'}
                   </p>
                 </div>
                 <div className="segmented">
@@ -1646,7 +2817,15 @@ export default function App() {
                       ['inactive', 'Win-Back']
                     ] as const
                   ).map(([k, lbl]) => (
-                    <button key={k} type="button" className={segmentFilter === k ? 'active' : ''} onClick={() => setSegmentFilter(k)}>
+                    <button
+                      key={k}
+                      type="button"
+                      className={rfmFilter === 'all' && segmentFilter === k ? 'active' : ''}
+                      onClick={() => {
+                        setRfmFilter('all');
+                        setSegmentFilter(k);
+                      }}
+                    >
                       {lbl}
                     </button>
                   ))}
@@ -1661,29 +2840,67 @@ export default function App() {
                       <th>Card ID</th>
                       <th>Visits</th>
                       <th>Spend</th>
-                      <th>Segment</th>
+                      {activeReport ? (
+                        <>
+                          <th>R / F / M</th>
+                          <th>Group &amp; Next Step</th>
+                        </>
+                      ) : (
+                        <th>Segment</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
                     {filteredCustomers.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: '24px' }}>
+                        <td colSpan={activeReport ? 6 : 5} className="muted" style={{ textAlign: 'center', padding: '24px' }}>
                           No customers in this segment yet.
                         </td>
                       </tr>
                     ) : (
-                      filteredCustomers.map((c) => (
-                        <tr key={c.id}>
-                          <td>
-                            <div style={{ fontWeight: 600 }}>{c.name}</div>
-                            <div className="muted tabular" style={{ fontSize: '0.76rem' }}>{maskPhone(c.phone)}</div>
-                          </td>
-                          <td className="tabular"><strong>#{c.loyaltyId}</strong></td>
-                          <td className="tabular">{c.visits}</td>
-                          <td className="tabular">&#8377;{c.totalSpentInr.toLocaleString('en-IN')}</td>
-                          <td><span className="badge badge-neutral">{getSegment(c).label}</span></td>
-                        </tr>
-                      ))
+                      filteredCustomers.map((c) => {
+                        const rfmRow = rfmByCustomerId.get(c.id);
+                        return (
+                          <tr key={c.id}>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{c.name}</div>
+                              <div className="muted tabular" style={{ fontSize: '0.76rem' }}>{maskPhone(c.phone)}</div>
+                            </td>
+                            <td className="tabular"><strong>#{c.loyaltyId}</strong></td>
+                            <td className="tabular">{c.visits}</td>
+                            <td className="tabular">&#8377;{c.totalSpentInr.toLocaleString('en-IN')}</td>
+                            {activeReport ? (
+                              <>
+                                <td>
+                                  {rfmRow ? (
+                                    <span className="rfm-score-chip tabular" title={`Recency ${rfmRow.rScore}, Frequency ${rfmRow.fScore}, Money ${rfmRow.mScore} (Total ${rfmRow.rfmTotal}/15)`}>
+                                      {rfmRow.rScore}/{rfmRow.fScore}/{rfmRow.mScore}
+                                    </span>
+                                  ) : (
+                                    <span className="muted">—</span>
+                                  )}
+                                </td>
+                                <td>
+                                  {rfmRow ? (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                      <span className={`rfm-badge ${getRfmCss(rfmRow.segment)}`} style={{ alignSelf: 'flex-start' }}>
+                                        {rfmRow.segmentLabel}
+                                      </span>
+                                      <span className="muted" style={{ fontSize: '0.72rem' }}>
+                                        {rfmRow.suggestedAction}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <span className="badge badge-neutral">{getSegment(c).label}</span>
+                                  )}
+                                </td>
+                              </>
+                            ) : (
+                              <td><span className="badge badge-neutral">{getSegment(c).label}</span></td>
+                            )}
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1695,19 +2912,23 @@ export default function App() {
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.05rem' }}>AI WhatsApp Campaigns</h2>
                   <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
-                    Send targeted messages or run Python stats
+                    Send targeted offers — each send also creates a tracked coupon
                   </p>
                 </div>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRunPythonAnalytics()} disabled={pythonBusy}>
-                  {pythonBusy ? 'Analyzing...' : 'Python Stats'}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRunCafeAnalytics(activeCafe)} disabled={pythonBusy}>
+                  {pythonBusy ? 'Analyzing...' : 'Refresh A–E'}
                 </button>
               </div>
 
-              {pythonReport && pythonReport.cafeName === activeCafe.name && (
+              {activeReport && (
                 <div className="subcard" style={{ fontSize: '0.8rem' }}>
-                  <strong>{pythonReport.summary.repeatRatePct}% Repeat Rate</strong> &bull; Mean Visits:{' '}
-                  <strong>{pythonReport.summary.meanVisitsPerCustomer}</strong> &bull; Avg Ticket:{' '}
-                  <strong>&#8377;{pythonReport.summary.avgTicketInr}</strong>
+                  <strong>{activeReport.customers.repeatPurchaseRatePct}% Repeat Rate</strong> &bull; Avg Visits:{' '}
+                  <strong>{activeReport.customers.avgVisitsPerCustomer}</strong> &bull; Avg Bill:{' '}
+                  <strong>
+                    {activeReport.sales.available
+                      ? formatInr(activeReport.sales.avgOrderValueInr)
+                      : formatInr(activeReport.customers.avgSpendPerCustomerInr)}
+                  </strong>
                 </div>
               )}
 
@@ -1809,7 +3030,8 @@ export default function App() {
             </div>
           </div>
         </>
-      )}
+        );
+      })()}
       </div>
 
       <footer className="portal-footer">

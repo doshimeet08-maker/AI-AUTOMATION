@@ -7,6 +7,7 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+python-analytics/vendor/
 
 # VM environment files
 .android/

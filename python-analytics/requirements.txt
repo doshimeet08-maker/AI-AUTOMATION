@@ -1,1 +1,11 @@
-# Uses Python standard library (http.server, statistics, datetime, json)
+# Lean runtime dependencies for Cloud Run python313 (--no-build 250 MiB limit)
+# scipy omitted (~107 MiB uncompressed) in favor of pandas Series.rank(method="average").
+# Keep dev/test packages in requirements-dev.txt so vendor/ stays well under limit.
+fastapi==0.168.5
+uvicorn==0.58.0
+pydantic==2.14.4
+pandas==3.1.2
+numpy==2.5.5
+google-auth==2.63.7
+requests==2.34.2
+tzdata==2026.6

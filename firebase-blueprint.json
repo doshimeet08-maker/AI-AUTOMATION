@@ -130,6 +130,100 @@
         "body",
         "createdAt"
       ]
+    },
+    "Visit": {
+      "title": "Visit",
+      "description": "Append-only ledger record of a customer visit and bill event at a cafe.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerEmail": { "type": "string", "maxLength": 320 },
+        "cafeId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string", "maxLength": 80 },
+        "loyaltyId": { "type": "string", "pattern": "^[0-9]{4}$" },
+        "grossAmountInr": { "type": "number" },
+        "discountAmountInr": { "type": "number" },
+        "netAmountInr": { "type": "number" },
+        "couponId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Redeemed coupon document ID, or empty string when no coupon was used"
+        },
+        "isFirstVisit": { "type": "boolean" },
+        "visitedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "ownerId",
+        "ownerEmail",
+        "cafeId",
+        "customerId",
+        "customerName",
+        "loyaltyId",
+        "grossAmountInr",
+        "discountAmountInr",
+        "netAmountInr",
+        "couponId",
+        "isFirstVisit",
+        "visitedAt",
+        "createdAt"
+      ]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Campaign coupon issuance and redemption record linked to a customer visit.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerEmail": { "type": "string", "maxLength": 320 },
+        "cafeId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string", "maxLength": 80 },
+        "loyaltyId": { "type": "string", "pattern": "^[0-9]{4}$" },
+        "campaignName": { "type": "string", "maxLength": 80 },
+        "triggerType": {
+          "type": "string",
+          "enum": ["birthday", "winback", "regular", "festival", "welcome"]
+        },
+        "offerText": { "type": "string", "maxLength": 500 },
+        "discountValueInr": { "type": "number" },
+        "msgCostInr": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["issued", "redeemed", "expired"]
+        },
+        "issuedAt": { "type": "string", "maxLength": 64 },
+        "redeemedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp when redeemed, or empty string before redemption"
+        },
+        "redeemedVisitId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Visit document ID linked on redemption, or empty string before redemption"
+        },
+        "redeemedBillInr": { "type": "number" }
+      },
+      "required": [
+        "ownerId",
+        "ownerEmail",
+        "cafeId",
+        "customerId",
+        "customerName",
+        "loyaltyId",
+        "campaignName",
+        "triggerType",
+        "offerText",
+        "discountValueInr",
+        "msgCostInr",
+        "status",
+        "issuedAt",
+        "redeemedAt",
+        "redeemedVisitId",
+        "redeemedBillInr"
+      ]
     }
   },
   "firestore": {
@@ -144,6 +238,14 @@
     "/messages/{messageId}": {
       "schema": "CampaignMessage",
       "description": "Automated WhatsApp campaign and verification logs per cafe"
+    },
+    "/visits/{visitId}": {
+      "schema": "Visit",
+      "description": "Append-only customer visit and billing ledger per cafe"
+    },
+    "/coupons/{couponId}": {
+      "schema": "Coupon",
+      "description": "Campaign coupon issuance and redemption events per cafe"
     }
   }
 }

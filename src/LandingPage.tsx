@@ -29,6 +29,94 @@ const FAQS = [
   }
 ];
 
+interface ReportItem {
+  label: string;
+  meaning: string;
+}
+
+const SALES_ITEMS: ReportItem[] = [
+  { label: 'Total sales', meaning: 'All money collected at your counter in one clear number.' },
+  { label: 'Daily, weekly & monthly sales', meaning: 'See today, this week, and this month side by side.' },
+  { label: 'Average bill per order', meaning: 'How much a typical guest spends in one visit (also called AOV).' },
+  { label: 'Total bills recorded', meaning: 'Count of every completed visit logged at reception.' },
+  { label: 'Sales growth (%)', meaning: 'Whether sales went up or down compared to the last period.' },
+  { label: 'Best-performing days', meaning: 'Spot busy days to schedule staff and slow days to run offers.' }
+];
+
+const CUSTOMER_ITEMS: ReportItem[] = [
+  { label: 'Total customers', meaning: 'Everyone saved in your café loyalty list.' },
+  { label: 'New customers', meaning: 'First-time visitors who just joined.' },
+  { label: 'Returning customers', meaning: 'Guests who came back for a second visit or more.' },
+  { label: 'Repeat visit rate', meaning: 'Out of every 100 guests, how many come back again.' },
+  { label: 'How often guests visit', meaning: 'Average number of visits made per customer.' },
+  { label: 'Average spend per guest', meaning: 'How much money one customer usually brings in over time.' }
+];
+
+const RFM_PILLARS = [
+  { code: 'R', title: 'Recency', desc: 'How recently a guest visited your café.' },
+  { code: 'F', title: 'Frequency', desc: 'How often they come back.' },
+  { code: 'M', title: 'Monetary', desc: 'How much money they spend.' }
+];
+
+const RFM_SEGMENTS = [
+  {
+    name: 'Champions',
+    tone: 'mint',
+    meaning: 'Visited recently, come often, and spend the most.',
+    action: 'Thank them with VIP perks or early specials.'
+  },
+  {
+    name: 'Loyal',
+    tone: 'emerald',
+    meaning: 'Your regular, steady customers.',
+    action: 'Reward them with a free drink size upgrade.'
+  },
+  {
+    name: 'Potential loyalists',
+    tone: 'soft',
+    meaning: 'Promising new customers starting to return.',
+    action: 'Send a friendly 2nd or 3rd-visit bonus.'
+  },
+  {
+    name: 'At risk',
+    tone: 'warn',
+    meaning: 'Used to visit regularly, but stopped coming lately.',
+    action: 'Send a “We miss you” WhatsApp coupon.'
+  },
+  {
+    name: 'Lost',
+    tone: 'danger',
+    meaning: 'Have not visited in a very long time.',
+    action: 'Try one last win-back offer to bring them in.'
+  }
+];
+
+const RETENTION_ITEMS: ReportItem[] = [
+  { label: 'Repeat visit rate', meaning: 'Share of guests who return after visit #1.' },
+  { label: 'Month-by-month loyalty', meaning: 'See if last month’s new guests are still visiting.' },
+  { label: 'Inactive customers', meaning: 'Spot guests who went quiet before they forget you.' },
+  { label: 'Gap between visits', meaning: 'Typical number of days between one visit and the next.' },
+  { label: 'New vs returning trend', meaning: 'Know if growth comes from new walk-ins or regulars.' }
+];
+
+const COUPON_ITEMS: ReportItem[] = [
+  { label: 'Coupons sent', meaning: 'How many offers were shared with guests.' },
+  { label: 'Coupons used', meaning: 'How many guests actually redeemed their offer.' },
+  { label: 'Usage rate (%)', meaning: 'Out of 100 coupons sent, how many got used.' },
+  { label: 'Sales from coupons', meaning: 'Bill money earned when guests redeemed offers.' },
+  { label: 'Campaign comparison', meaning: 'See whether birthday, win-back, or festival offers did best.' }
+];
+
+const AGENCY_ITEMS: ReportItem[] = [
+  { label: 'Compare cafés', meaning: 'See every partner outlet side by side in one view.' },
+  { label: 'Compare sales', meaning: 'Spot top-earning cafés and quieter locations instantly.' },
+  { label: 'Compare repeat rates', meaning: 'Find which cafés keep guests coming back best.' },
+  { label: 'Spot declining cafés', meaning: 'Get an early flag when a café’s sales or visits drop.' },
+  { label: 'All-café customer totals', meaning: 'View combined customer numbers across your full network.' }
+];
+
+type ReportAudience = 'all' | 'cafe' | 'agency';
+
 export default function LandingPage({
   onSignIn,
   authReady,
@@ -39,6 +127,7 @@ export default function LandingPage({
   onBackToDashboard
 }: LandingPageProps) {
   const [yearly, setYearly] = useState(false);
+  const [reportAudience, setReportAudience] = useState<ReportAudience>('all');
   const [openFaq, setOpenFaq] = useState<number>(0);
   const [leadContact, setLeadContact] = useState('');
   const [leadSubmitted, setLeadSubmitted] = useState(false);
@@ -46,6 +135,8 @@ export default function LandingPage({
 
   const starterPrice = yearly ? '2,800' : '3,500';
   const proPrice = yearly ? '3,200' : '4,000';
+  const showCafeReports = reportAudience === 'all' || reportAudience === 'cafe';
+  const showAgencyReports = reportAudience === 'all' || reportAudience === 'agency';
 
   function handleLeadSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -70,6 +161,7 @@ export default function LandingPage({
 
           <nav className="lp-nav-links" aria-label="Primary">
             <a href="#features">Features</a>
+            <a href="#analytics">Reports (A–F)</a>
             <a href="#how-it-works">How it works</a>
             <a href="#pricing">Pricing</a>
             <a href="#faq">FAQ</a>
@@ -280,8 +372,243 @@ export default function LandingPage({
         </div>
       </section>
 
+      {/* Simple Reports & Insights (A to F) */}
+      <section id="analytics" className="lp-section" aria-labelledby="analytics-heading">
+        <div className="lp-container">
+          <div className="lp-sec-head">
+            <div>
+              <div className="lp-eyebrow">SIMPLE REPORTS &bull; A TO F</div>
+              <h2 id="analytics-heading" className="lp-serif lp-sec-title">
+                Numbers anyone can understand — no tech skills needed.
+              </h2>
+            </div>
+            <p className="lp-sec-desc">
+              Every report is explained in plain everyday English so café owners, counter staff, and agencies know exactly what is working and what to do next.
+            </p>
+          </div>
+
+          <div className="lp-analytics-controls">
+            <div className="lp-toggle" role="group" aria-label="Filter reports by role">
+              <button
+                type="button"
+                className={reportAudience === 'all' ? 'active' : ''}
+                aria-pressed={reportAudience === 'all'}
+                onClick={() => setReportAudience('all')}
+              >
+                All reports (A–F)
+              </button>
+              <button
+                type="button"
+                className={reportAudience === 'cafe' ? 'active' : ''}
+                aria-pressed={reportAudience === 'cafe'}
+                onClick={() => setReportAudience('cafe')}
+              >
+                For café owners (A–E)
+              </button>
+              <button
+                type="button"
+                className={reportAudience === 'agency' ? 'active' : ''}
+                aria-pressed={reportAudience === 'agency'}
+                onClick={() => setReportAudience('agency')}
+              >
+                For agencies (F)
+              </button>
+            </div>
+
+            <div className="lp-jump-pills" aria-label="Jump to report section">
+              {showCafeReports && (
+                <>
+                  <a href="#report-a" className="lp-jump-pill"><strong>A</strong> Sales</a>
+                  <a href="#report-b" className="lp-jump-pill"><strong>B</strong> Customers</a>
+                  <a href="#report-c" className="lp-jump-pill"><strong>C</strong> Guest groups</a>
+                  <a href="#report-d" className="lp-jump-pill"><strong>D</strong> Come-back</a>
+                  <a href="#report-e" className="lp-jump-pill"><strong>E</strong> Coupons</a>
+                </>
+              )}
+              {showAgencyReports && (
+                <a href="#report-f" className="lp-jump-pill"><strong>F</strong> All cafés</a>
+              )}
+            </div>
+          </div>
+
+          <div className="lp-report-stack">
+            {showCafeReports && (
+              <>
+                <div className="lp-report-grid-2">
+                  {/* A. Sales analytics */}
+                  <article id="report-a" className="lp-report-card">
+                    <div className="lp-report-top">
+                      <span className="lp-letter-badge">A</span>
+                      <span className="lp-scope-tag">Sales analytics</span>
+                    </div>
+                    <h3>How much your café is making</h3>
+                    <p className="lp-report-sub">
+                      Track your sales clearly so you know busy days, slow days, and whether business is growing.
+                    </p>
+                    <ul className="lp-metric-list">
+                      {SALES_ITEMS.map((item) => (
+                        <li key={item.label} className="lp-metric-row">
+                          <span className="lp-metric-title">{item.label}</span>
+                          <span className="lp-metric-desc">{item.meaning}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+
+                  {/* B. Customer analytics */}
+                  <article id="report-b" className="lp-report-card">
+                    <div className="lp-report-top">
+                      <span className="lp-letter-badge">B</span>
+                      <span className="lp-scope-tag">Customer analytics</span>
+                    </div>
+                    <h3>Who visits — and who comes back</h3>
+                    <p className="lp-report-sub">
+                      Understand whether your café grows from fresh walk-ins or loyal regulars who spend more over time.
+                    </p>
+                    <ul className="lp-metric-list">
+                      {CUSTOMER_ITEMS.map((item) => (
+                        <li key={item.label} className="lp-metric-row">
+                          <span className="lp-metric-title">{item.label}</span>
+                          <span className="lp-metric-desc">{item.meaning}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                </div>
+
+                {/* C. RFM segmentation */}
+                <article id="report-c" className="lp-report-card featured">
+                  <div className="lp-report-top">
+                    <span className="lp-letter-badge">C</span>
+                    <span className="lp-scope-tag">RFM segmentation &bull; Simple 1–5 score &bull; No AI needed</span>
+                  </div>
+                  <h3>Sort your guests into 5 easy-to-read groups</h3>
+                  <p className="lp-report-sub">
+                    Every guest gets a simple 1 to 5 score based on three everyday things — so anyone on your team knows who to thank and who to invite back.
+                  </p>
+
+                  <div className="lp-rfm-pillars">
+                    {RFM_PILLARS.map((pillar) => (
+                      <div key={pillar.code} className="lp-rfm-pillar">
+                        <span className="lp-rfm-code">{pillar.code}</span>
+                        <div>
+                          <div className="lp-metric-title">{pillar.title}</div>
+                          <div className="lp-metric-desc">{pillar.desc}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="lp-rfm-table-wrap">
+                    <table className="lp-rfm-table">
+                      <thead>
+                        <tr>
+                          <th>Group</th>
+                          <th>What it means</th>
+                          <th>Easy next step</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {RFM_SEGMENTS.map((seg) => (
+                          <tr key={seg.name}>
+                            <td>
+                              <span className={`lp-seg-pill ${seg.tone}`}>
+                                <span className="lp-seg-dot" aria-hidden="true" />
+                                {seg.name}
+                              </span>
+                            </td>
+                            <td>{seg.meaning}</td>
+                            <td style={{ color: 'var(--lp-muted)' }}>{seg.action}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </article>
+              </>
+            )}
+
+            <div
+              className={`lp-report-grid-3 ${
+                !showCafeReports ? 'single' : !showAgencyReports ? 'pair' : ''
+              }`}
+            >
+              {showCafeReports && (
+                <>
+                  {/* D. Retention analytics */}
+                  <article id="report-d" className="lp-report-card">
+                    <div className="lp-report-top">
+                      <span className="lp-letter-badge">D</span>
+                      <span className="lp-scope-tag">Retention analytics</span>
+                    </div>
+                    <h3>How well you keep guests</h3>
+                    <p className="lp-report-sub">
+                      Catch drop-offs early and see how many days usually pass before a customer returns.
+                    </p>
+                    <ul className="lp-metric-list">
+                      {RETENTION_ITEMS.map((item) => (
+                        <li key={item.label} className="lp-metric-row">
+                          <span className="lp-metric-title">{item.label}</span>
+                          <span className="lp-metric-desc">{item.meaning}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+
+                  {/* E. Coupon analytics */}
+                  <article id="report-e" className="lp-report-card">
+                    <div className="lp-report-top">
+                      <span className="lp-letter-badge">E</span>
+                      <span className="lp-scope-tag">Coupon analytics</span>
+                    </div>
+                    <h3>Which offers actually work</h3>
+                    <p className="lp-report-sub">
+                      Stop guessing about discounts — track which coupons get redeemed and what sales follow.
+                    </p>
+                    <ul className="lp-metric-list">
+                      {COUPON_ITEMS.map((item) => (
+                        <li key={item.label} className="lp-metric-row">
+                          <span className="lp-metric-title">{item.label}</span>
+                          <span className="lp-metric-desc">{item.meaning}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                </>
+              )}
+
+              {showAgencyReports && (
+                /* F. Agency intelligence */
+                <article id="report-f" className="lp-report-card">
+                  <div className="lp-report-top">
+                    <span className="lp-letter-badge">F</span>
+                    <span className="lp-scope-tag agency">Agency &amp; multi-outlet</span>
+                  </div>
+                  <h3>Compare every café in one place</h3>
+                  <p className="lp-report-sub">
+                    Built for agencies and multi-branch owners to spot winners and help cafés that are slowing down.
+                  </p>
+                  <ul className="lp-metric-list">
+                    {AGENCY_ITEMS.map((item) => (
+                      <li key={item.label} className="lp-metric-row">
+                        <span className="lp-metric-title">{item.label}</span>
+                        <span className="lp-metric-desc">{item.meaning}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              )}
+            </div>
+          </div>
+
+          <p className="lp-report-note">
+            <strong>Built for everyday use:</strong> No spreadsheets, coding, or complicated AI needed. Your café staff just logs visits and offers at reception, and reports fill in from real recorded visits (never guessed or made-up numbers).
+          </p>
+        </div>
+      </section>
+
       {/* How It Works */}
-      <section id="how-it-works" className="lp-section">
+      <section id="how-it-works" className="lp-section lp-section-alt">
         <div className="lp-container">
           <div className="lp-eyebrow">HOW IT WORKS</div>
           <h2 className="lp-serif lp-sec-title" style={{ marginBottom: '32px' }}>
@@ -309,7 +636,7 @@ export default function LandingPage({
       </section>
 
       {/* Testimonial & Stats */}
-      <section className="lp-section lp-section-alt">
+      <section className="lp-section">
         <div className="lp-container lp-proof-grid">
           <div>
             <div className="lp-eyebrow">FROM A CAFE PARTNER</div>
@@ -338,7 +665,7 @@ export default function LandingPage({
       </section>
 
       {/* Pricing */}
-      <section id="pricing" className="lp-section">
+      <section id="pricing" className="lp-section lp-section-alt">
         <div className="lp-container">
           <div className="lp-sec-head">
             <div>
@@ -416,7 +743,7 @@ export default function LandingPage({
       </section>
 
       {/* FAQ */}
-      <section id="faq" className="lp-section lp-section-alt">
+      <section id="faq" className="lp-section">
         <div className="lp-container lp-faq-grid">
           <div>
             <div className="lp-eyebrow">FAQ</div>
