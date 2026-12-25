@@ -253,6 +253,217 @@ app.post('/api/analytics', async (req, res) => {
   );
 });
 
+function buildTemplateMessage(cafeName, triggerType, customerName, loyaltyId, festival) {
+  const first = (customerName || 'Guest').split(' ')[0];
+  const card = loyaltyId ? `Card #${loyaltyId}` : 'your Card ID';
+  switch (triggerType) {
+    case 'birthday':
+      return `Happy Birthday Week from ${cafeName}, ${first}! Bring 2 friends for a FREE signature coffee. Show ${card} at reception.`;
+    case 'winback':
+      return `We miss you at ${cafeName}, ${first}! Drop in this weekend for flat ₹100 OFF on orders above ₹299. Show ${card}.`;
+    case 'regular':
+      return `VIP Regular Perk at ${cafeName}, ${first}! Enjoy a FREE drink size upgrade today. Show ${card} at the counter.`;
+    case 'referral':
+      return `Invite from ${cafeName}! Bring a friend for their first coffee and enjoy 15% OFF both bills. Share ${card} at the counter.`;
+    case 'festival': {
+      const map = {
+        diwali: `Happy Diwali from ${cafeName}, ${first}! Buy 1 Latte & get a Brownie 50% off. Show ${card}.`,
+        ipl: `Match Night at ${cafeName}! Cold Coffee + Fries ₹249 from 7:30 PM. Show ${card}.`,
+        rainy: `Rainy craving? Hot Masala Chai + Bun Maska ₹149 till 8 PM at ${cafeName}! Show ${card}.`,
+        newyear: `20% OFF your New Year group bill this week at ${cafeName}! Show ${card}.`
+      };
+      return map[festival] || map.diwali;
+    }
+    default:
+      return `Hello ${first} from ${cafeName}! Visit us today for a special loyalty perk with ${card}.`;
+  }
+}
+
+app.post('/api/generate-message', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+
+  const cafeId = req.body?.cafeId;
+  const triggerType = String(req.body?.triggerType || 'regular').slice(0, 32);
+  const festival = String(req.body?.festival || 'diwali').slice(0, 32);
+  const customHint = String(req.body?.customHint || '').slice(0, 200);
+
+  if (!cafeId || typeof cafeId !== 'string' || !ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Valid cafeId is required' });
+    return;
+  }
+
+  let cafeName = 'our cafe';
+  try {
+    const cafeSnap = await adminDb.collection('cafes').doc(cafeId).get();
+    if (!cafeSnap.exists) {
+      res.status(404).json({ error: 'Cafe not found' });
+      return;
+    }
+    const cafeData = cafeSnap.data() || {};
+    if (!canAccessCafeData(caller, cafeData)) {
+      res.status(403).json({ error: 'Forbidden: you do not own this cafe' });
+      return;
+    }
+    cafeName = String(cafeData.name || 'our cafe');
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to verify cafe access' });
+    return;
+  }
+
+  const fallback = buildTemplateMessage(
+    cafeName,
+    triggerType,
+    '{FirstName}',
+    '{CardID}',
+    festival
+  );
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    res.json({
+      source: 'template',
+      message: fallback,
+      note: 'GEMINI_API_KEY is not configured yet; using smart template.'
+    });
+    return;
+  }
+
+  try {
+    const prompt = [
+      `Write ONE short, warm WhatsApp loyalty message (max 280 characters) for "${cafeName}".`,
+      `Campaign type: ${triggerType}${triggerType === 'festival' ? ` (${festival})` : ''}.`,
+      customHint ? `Extra instruction: ${customHint}` : '',
+      'Include placeholders {FirstName} and {CardID} where appropriate. Output ONLY the message text, no quotes or markdown.'
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const geminiRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { maxOutputTokens: 140, temperature: 0.7 }
+        })
+      }
+    );
+    const geminiJson = await geminiRes.json();
+    const text = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!geminiRes.ok || !text) {
+      res.json({
+        source: 'template',
+        message: fallback,
+        note: 'Gemini API unavailable; using smart template fallback.'
+      });
+      return;
+    }
+    res.json({ source: 'gemini', message: text.slice(0, 480) });
+  } catch {
+    res.json({
+      source: 'template',
+      message: fallback,
+      note: 'Gemini request failed; using smart template fallback.'
+    });
+  }
+});
+
+app.post('/api/campaigns/recommend-schedule', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+
+  const cafeId = req.body?.cafeId;
+  if (!cafeId || typeof cafeId !== 'string' || !ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Valid cafeId is required' });
+    return;
+  }
+
+  let bundle;
+  try {
+    bundle = await loadAuthorizedCafeBundle(cafeId, caller, res);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load cafe data for scheduling' });
+    return;
+  }
+  if (!bundle) return;
+
+  const hourCounts = new Array(24).fill(0);
+  const dayCounts = new Array(7).fill(0);
+  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+  for (const v of bundle.visits) {
+    const dt = new Date(v.visitedAt || v.createdAt);
+    if (Number.isNaN(dt.getTime())) continue;
+    const ist = new Date(dt.getTime() + 330 * 60 * 1000);
+    hourCounts[ist.getUTCHours()] += 1;
+    dayCounts[ist.getUTCDay()] += 1;
+  }
+
+  let peakHour = 17; // 5 PM IST default
+  if (bundle.visits.length > 0) {
+    let bestH = 17;
+    let bestC = -1;
+    for (let h = 7; h <= 22; h++) {
+      if (hourCounts[h] > bestC) {
+        bestC = hourCounts[h];
+        bestH = h;
+      }
+    }
+    peakHour = bestH;
+  }
+
+  let bestDay = 'Friday';
+  if (bundle.visits.length > 0) {
+    let bestD = 5;
+    let bestC = -1;
+    for (let d = 0; d < 7; d++) {
+      if (dayCounts[d] > bestC) {
+        bestC = dayCounts[d];
+        bestD = d;
+      }
+    }
+    bestDay = dayNames[bestD];
+  }
+
+  const sendHour = Math.max(9, peakHour - 2);
+  const formatHour = (h) => `${h > 12 ? h - 12 : h}:00 ${h >= 12 ? 'PM' : 'AM'} IST`;
+
+  res.json({
+    cafeId,
+    basedOnVisits: bundle.visits.length,
+    peakVisitHourIst: formatHour(peakHour),
+    bestDay,
+    recommendations: [
+      {
+        triggerType: 'birthday',
+        recommendedTimeIst: '10:00 AM IST',
+        cadence: 'Daily check (3 days before birthday)',
+        reason: 'Morning wishes get opened before lunch plans are made.'
+      },
+      {
+        triggerType: 'winback',
+        recommendedTimeIst: formatHour(sendHour),
+        cadence: `Weekly on ${bestDay}`,
+        reason: `2 hours before your busiest hour (${formatHour(peakHour)}) on ${bestDay}.`
+      },
+      {
+        triggerType: 'regular',
+        recommendedTimeIst: formatHour(sendHour),
+        cadence: 'Every Wednesday & Friday',
+        reason: 'Mid-week & pre-weekend boost for 3+ visit regulars.'
+      }
+    ]
+  });
+});
+
 const distDir = path.join(__dirname, 'dist');
 app.use(express.static(distDir));
 

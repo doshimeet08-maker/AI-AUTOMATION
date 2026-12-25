@@ -252,6 +252,30 @@ export default function App() {
   );
   const [referralCopied, setReferralCopied] = useState(false);
 
+  // AI Message Composer & Smart Schedule
+  const [aiTrigger, setAiTrigger] = useState<'birthday' | 'winback' | 'regular' | 'festival'>('winback');
+  const [aiCustomHint, setAiCustomHint] = useState('');
+  const [aiDraftMessage, setAiDraftMessage] = useState('');
+  const [aiDraftSource, setAiDraftSource] = useState<'gemini' | 'template' | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [scheduleRecs, setScheduleRecs] = useState<{
+    basedOnVisits: number;
+    peakVisitHourIst: string;
+    bestDay: string;
+    recommendations: {
+      triggerType: string;
+      recommendedTimeIst: string;
+      cadence: string;
+      reason: string;
+    }[];
+  } | null>(null);
+  const [autoScheduleEnabled, setAutoScheduleEnabled] = useState<Record<string, boolean>>({
+    birthday: true,
+    winback: true,
+    regular: false
+  });
+
   const [busy, setBusy] = useState(false);
   const [pythonBusy, setPythonBusy] = useState(false);
   const [agencyBusy, setAgencyBusy] = useState(false);
@@ -1111,6 +1135,66 @@ export default function App() {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load agency A–F report.');
     } finally {
       setAgencyBusy(false);
+    }
+  }
+
+  async function handleGenerateAiMessage() {
+    if (!activeCafe) return;
+    const u = await ensureSignedIn();
+    if (!u) return;
+
+    setAiBusy(true);
+    setErrorMsg(null);
+    try {
+      const idToken = await u.getIdToken();
+      const res = await fetch('/api/generate-message', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          cafeId: activeCafe.id,
+          triggerType: aiTrigger,
+          festival,
+          customHint: aiCustomHint
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to generate message');
+      setAiDraftMessage(String(data.message || ''));
+      setAiDraftSource(data.source === 'gemini' ? 'gemini' : 'template');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'AI message generation failed.');
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  async function handleLoadSmartSchedule() {
+    if (!activeCafe) return;
+    const u = await ensureSignedIn();
+    if (!u) return;
+
+    setScheduleBusy(true);
+    setErrorMsg(null);
+    try {
+      const idToken = await u.getIdToken();
+      const res = await fetch('/api/campaigns/recommend-schedule', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({ cafeId: activeCafe.id })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to compute send schedule');
+      setScheduleRecs(data);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load send-time recommendations.');
+    } finally {
+      setScheduleBusy(false);
     }
   }
 
@@ -3322,6 +3406,167 @@ export default function App() {
               <div className="kpi-label">Est. WhatsApp Spend</div>
               <div className="kpi-value tabular">&#8377;{totalWaCost.toFixed(2)}</div>
               <div className="kpi-sub">Meta India rates</div>
+            </div>
+          </div>
+
+          {/* AI Message Composer & Smart Send-Time Scheduler */}
+          <div className="grid-2">
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '1.05rem' }}>AI Message Composer</h2>
+                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
+                    Generate custom WhatsApp copy with Gemini AI (uses smart templates if key is not set yet).
+                  </p>
+                </div>
+                {aiDraftSource && (
+                  <span className={`badge ${aiDraftSource === 'gemini' ? 'badge-success' : 'badge-neutral'}`}>
+                    {aiDraftSource === 'gemini' ? 'Gemini AI' : 'Smart Template'}
+                  </span>
+                )}
+              </div>
+
+              <div className="field-group cols-2">
+                <div>
+                  <label className="field-label" htmlFor="aiTriggerSelect">Campaign type</label>
+                  <select
+                    id="aiTriggerSelect"
+                    value={aiTrigger}
+                    onChange={(e) => setAiTrigger(e.target.value as 'birthday' | 'winback' | 'regular' | 'festival')}
+                  >
+                    <option value="winback">Win-Back (21d+ inactive)</option>
+                    <option value="birthday">Birthday Week</option>
+                    <option value="regular">Weekly Regular VIP</option>
+                    <option value="festival">Festival Offer</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="aiHintInput">Offer / tone hint (optional)</label>
+                  <input
+                    id="aiHintInput"
+                    type="text"
+                    maxLength={120}
+                    placeholder="e.g. Free brownie on ₹299+"
+                    value={aiCustomHint}
+                    onChange={(e) => setAiCustomHint(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleGenerateAiMessage}
+                  disabled={aiBusy || isCafePaused}
+                >
+                  {aiBusy ? 'Generating...' : 'Generate with AI'}
+                </button>
+                {aiDraftMessage && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy || isCafePaused}
+                    onClick={() => {
+                      const segMap = {
+                        birthday: 'birthday',
+                        winback: 'inactive',
+                        regular: 'regular',
+                        festival: 'all'
+                      } as const;
+                      handleRunAiTrigger(
+                        segMap[aiTrigger],
+                        aiTrigger,
+                        `AI ${formatTriggerLabel(aiTrigger)}`,
+                        (c) =>
+                          aiDraftMessage
+                            .replace(/\{FirstName\}/g, c.name.split(' ')[0])
+                            .replace(/\{CardID\}/g, `#${c.loyaltyId}`)
+                      );
+                    }}
+                  >
+                    Send Draft to Matching Guests
+                  </button>
+                )}
+              </div>
+
+              {aiDraftMessage && (
+                <textarea
+                  rows={3}
+                  aria-label="Generated WhatsApp message draft"
+                  value={aiDraftMessage}
+                  onChange={(e) => setAiDraftMessage(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-strong)',
+                    background: 'var(--bg)',
+                    color: 'var(--ink)',
+                    fontFamily: 'inherit',
+                    fontSize: '0.84rem'
+                  }}
+                />
+              )}
+            </div>
+
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Smart Send Time &amp; Schedule</h2>
+                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
+                    Calculates best send times in IST from your real customer visit hours.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleLoadSmartSchedule}
+                  disabled={scheduleBusy}
+                >
+                  {scheduleBusy ? 'Analyzing...' : scheduleRecs ? 'Refresh Times' : 'Analyze Best Times'}
+                </button>
+              </div>
+
+              {!scheduleRecs ? (
+                <div className="af-empty">
+                  Click <strong>Analyze Best Times</strong> to calculate your café&apos;s peak hours and recommended auto-send schedule from real visit data.
+                </div>
+              ) : (
+                <>
+                  <div className="subcard" style={{ fontSize: '0.8rem' }}>
+                    Based on <strong>{scheduleRecs.basedOnVisits}</strong> logged visit{scheduleRecs.basedOnVisits === 1 ? '' : 's'} &bull; Peak hour: <strong>{scheduleRecs.peakVisitHourIst}</strong> &bull; Best day: <strong>{scheduleRecs.bestDay}</strong>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {scheduleRecs.recommendations.map((rec) => (
+                      <div key={rec.triggerType} className="record-row" style={{ alignItems: 'center', gap: '10px' }}>
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '0.84rem' }}>
+                            {formatTriggerLabel(rec.triggerType)} &bull; <span style={{ color: 'var(--accent)' }}>{rec.recommendedTimeIst}</span>
+                          </div>
+                          <div className="muted" style={{ fontSize: '0.74rem' }}>
+                            {rec.cadence} &mdash; {rec.reason}
+                          </div>
+                        </div>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.76rem', cursor: 'pointer', flexShrink: 0 }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(autoScheduleEnabled[rec.triggerType])}
+                            onChange={(e) =>
+                              setAutoScheduleEnabled((prev) => ({
+                                ...prev,
+                                [rec.triggerType]: e.target.checked
+                              }))
+                            }
+                            style={{ accentColor: 'var(--accent)', width: '15px', height: '15px' }}
+                          />
+                          Auto
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
