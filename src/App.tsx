@@ -34,8 +34,17 @@ import {
   VisitRecord
 } from './types';
 import LandingPage from './LandingPage';
+import CafeHomeCharts from './CafeHomeCharts';
 
-type TabId = 'agency' | 'reception' | 'stats' | 'analysis';
+type TabId =
+  | 'agency'
+  | 'home'
+  | 'reception'
+  | 'campaigns'
+  | 'customers'
+  | 'analysis'
+  | 'referrals'
+  | 'payment';
 type SegmentFilter = 'all' | 'regular' | 'birthday' | 'inactive';
 type SalesGranularity = 'daily' | 'weekly' | 'monthly';
 
@@ -237,6 +246,11 @@ export default function App() {
   const [rfmFilter, setRfmFilter] = useState<'all' | RfmSegmentKey>('all');
   const [salesGranularity, setSalesGranularity] = useState<SalesGranularity>('daily');
   const [festival, setFestival] = useState('diwali');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [referralOfferText, setReferralOfferText] = useState(
+    'Bring a friend for their first coffee and enjoy 15% OFF both bills! Show your 4-digit Card ID at the counter.'
+  );
+  const [referralCopied, setReferralCopied] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [pythonBusy, setPythonBusy] = useState(false);
@@ -312,7 +326,7 @@ export default function App() {
         setAnalysisError(null);
         autoLoadedAnalysisRef.current.clear();
         setRfmFilter('all');
-        setActiveTab('reception');
+        setActiveTab('home');
         setErrorMsg('Please verify your Google email address before accessing your cafe dashboard.');
         return;
       }
@@ -327,7 +341,7 @@ export default function App() {
 
       const email = (currentUser.email || '').toLowerCase();
       const admin = email === AGENCY_ADMIN_EMAIL;
-      setActiveTab(admin ? 'agency' : 'reception');
+      setActiveTab(admin ? 'agency' : 'home');
 
       const cafesQ = admin
         ? query(collection(db, 'cafes'))
@@ -462,7 +476,9 @@ export default function App() {
   const activeReport = activeCafe ? cafeReports[activeCafe.id] || null : null;
 
   useEffect(() => {
-    if (!user?.emailVerified || !activeCafe || activeTab !== 'analysis') return;
+    if (!user?.emailVerified || !activeCafe || (activeTab !== 'analysis' && activeTab !== 'home')) {
+      return;
+    }
     if (cafeReports[activeCafe.id] || pythonBusy) return;
     if (autoLoadedAnalysisRef.current.has(activeCafe.id)) return;
     autoLoadedAnalysisRef.current.add(activeCafe.id);
@@ -486,13 +502,21 @@ export default function App() {
   );
 
   const filteredCustomers = useMemo(() => {
-    if (rfmFilter !== 'all' && activeReport) {
-      return cafeCustomers.filter((c) => rfmByCustomerId.get(c.id)?.segment === rfmFilter);
-    }
-    return cafeCustomers.filter(
-      (c) => segmentFilter === 'all' || getSegment(c).key === segmentFilter
-    );
-  }, [cafeCustomers, segmentFilter, rfmFilter, activeReport, rfmByCustomerId]);
+    const q = customerSearch.trim().toLowerCase();
+    return cafeCustomers.filter((c) => {
+      const matchesSeg =
+        rfmFilter !== 'all' && activeReport
+          ? rfmByCustomerId.get(c.id)?.segment === rfmFilter
+          : segmentFilter === 'all' || getSegment(c).key === segmentFilter;
+      if (!matchesSeg) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.loyaltyId.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q)
+      );
+    });
+  }, [cafeCustomers, segmentFilter, rfmFilter, activeReport, rfmByCustomerId, customerSearch]);
 
   const filteredCafes = useMemo(() => {
     const q = cafeSearch.trim().toLowerCase();
@@ -1209,98 +1233,219 @@ export default function App() {
   );
 
   return (
-    <div className="portal-page">
-      {/* Sticky Forest Emerald Topbar */}
-      <header className="portal-nav">
-        <div className="portal-nav-inner">
-          <div className="portal-brand">
-            <span className="lp-logo-badge">
-              <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M18 8h1a4 4 0 010 8h-1M2 8h16v9a4 4 0 01-4 4H6a4 4 0 01-4-4V8z" />
-              </svg>
+    <div className="app-shell">
+      {/* Left Sidebar Navigation (matches cafe owner wireframe) */}
+      <aside className="portal-sidebar" aria-label="Primary portal navigation">
+        <div className="sidebar-brand">
+          <span className="lp-logo-badge">
+            <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M18 8h1a4 4 0 010 8h-1M2 8h16v9a4 4 0 01-4 4H6a4 4 0 01-4-4V8z" />
+            </svg>
+          </span>
+          <div className="portal-brand-text">
+            <span className="portal-brand-name">
+              {isAgencyAdmin && activeTab === 'agency'
+                ? 'BrewLoop'
+                : activeCafe
+                ? activeCafe.name
+                : 'BrewLoop'}
             </span>
-            <div className="portal-brand-text">
-              <span className="portal-brand-name">
-                {isAgencyAdmin ? 'BrewLoop' : activeCafe ? activeCafe.name : 'BrewLoop'}
-              </span>
-              <span className="portal-brand-sub">
-                {isAgencyAdmin ? 'AGENCY PORTAL' : 'CAFE RECEPTION'}
-              </span>
-            </div>
-          </div>
-
-          <nav className="tabs" aria-label="Workspace navigation">
-            {isAgencyAdmin && (
-              <button
-                type="button"
-                className={`tab-btn ${activeTab === 'agency' ? 'active' : ''}`}
-                onClick={() => setActiveTab('agency')}
-              >
-                Agency Accounts
-                <span className="pill-count tabular">{cafes.length}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === 'reception' ? 'active' : ''}`}
-              onClick={() => setActiveTab('reception')}
-            >
-              Reception &amp; Customers
-              <span className="pill-count tabular">{cafeCustomers.length}</span>
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === 'stats' ? 'active' : ''}`}
-              onClick={() => setActiveTab('stats')}
-            >
-              AI &amp; WhatsApp Stats
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === 'analysis' ? 'active' : ''}`}
-              onClick={() => setActiveTab('analysis')}
-            >
-              Advanced Analysis
-            </button>
-          </nav>
-
-          <div className="auth-bar">
-            {isAgencyAdmin && cafes.length > 0 && activeTab !== 'agency' && (
-              <select
-                aria-label="Switch active cafe account"
-                value={activeCafe?.id || ''}
-                onChange={(e) => {
-                  setSelectedCafeId(e.target.value);
-                  setActiveCustomerId(null);
-                  setRfmFilter('all');
-                  setSegmentFilter('all');
-                }}
-                style={{ width: 'auto', padding: '5px 9px', fontSize: '0.76rem' }}
-              >
-                {cafes.map((c, idx) => (
-                  <option key={c.id} value={c.id}>
-                    Acc {idx + 1}: {c.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowLanding(true)}>
-              Homepage
-            </button>
-            <span className="badge badge-neutral">
-              {isAgencyAdmin ? 'Agency Owner' : user.email}
+            <span className="portal-brand-sub">
+              {isAgencyAdmin ? 'AGENCY PORTAL' : 'CAFE PORTAL'}
             </span>
-            <span className="avatar-circle" title={user.email || 'Account'}>
-              {userInitials}
-            </span>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => signOut(auth)}>
-              Sign Out
-            </button>
           </div>
         </div>
-      </header>
 
-      <div className="shell">
+        <nav className="sidebar-nav" aria-label="Workspace pages">
+          {isAgencyAdmin && (
+            <button
+              type="button"
+              className={`sidebar-link ${activeTab === 'agency' ? 'active' : ''}`}
+              onClick={() => setActiveTab('agency')}
+            >
+              <span className="sidebar-link-main">
+                <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1" />
+                </svg>
+                <span>Agency Accounts</span>
+              </span>
+              <span className="pill-count tabular">{cafes.length}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`sidebar-link ${activeTab === 'home' ? 'active' : ''}`}
+            onClick={() => setActiveTab('home')}
+          >
+            <span className="sidebar-link-main">
+              <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z" />
+              </svg>
+              <span>Home</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-link ${activeTab === 'reception' ? 'active' : ''}`}
+            onClick={() => setActiveTab('reception')}
+          >
+            <span className="sidebar-link-main">
+              <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+              </svg>
+              <span>Reception Register</span>
+            </span>
+            <span className="pill-count tabular">{cafeCustomers.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-link ${activeTab === 'campaigns' ? 'active' : ''}`}
+            onClick={() => setActiveTab('campaigns')}
+          >
+            <span className="sidebar-link-main">
+              <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
+              </svg>
+              <span>Campaigns</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-link ${activeTab === 'customers' ? 'active' : ''}`}
+            onClick={() => setActiveTab('customers')}
+          >
+            <span className="sidebar-link-main">
+              <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a4 4 0 00-3-3.87M9 20H4v-2a4 4 0 013-3.87m6 5.87v-2a4 4 0 00-8 0m8 2a4 4 0 018 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+              <span>Customer Data</span>
+            </span>
+            <span className="pill-count tabular">{cafeCustomers.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-link ${activeTab === 'analysis' ? 'active' : ''}`}
+            onClick={() => setActiveTab('analysis')}
+          >
+            <span className="sidebar-link-main">
+              <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+              </svg>
+              <span>Advanced Analysis</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-link ${activeTab === 'referrals' ? 'active' : ''}`}
+            onClick={() => setActiveTab('referrals')}
+          >
+            <span className="sidebar-link-main">
+              <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v13m0-13V6a2 2 0 112 2h-2zm0 0V5.5A2.5 2.5 0 109.5 8H12zm-7 4h14M5 12a2 2 0 110-4h14a2 2 0 110 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7" />
+              </svg>
+              <span>Referral Program</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-link ${activeTab === 'payment' ? 'active' : ''}`}
+            onClick={() => setActiveTab('payment')}
+          >
+            <span className="sidebar-link-main">
+              <svg width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+              </svg>
+              <span>Payment</span>
+            </span>
+          </button>
+        </nav>
+
+        {activeCafe && (
+          <div className="sidebar-footer">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 600, color: 'var(--ink)' }}>{activeCafe.name}</span>
+              <span
+                className={`badge ${
+                  activeCafe.status === 'active'
+                    ? 'badge-success'
+                    : activeCafe.status === 'paused'
+                    ? 'badge-danger'
+                    : 'badge-warn'
+                }`}
+                style={{ textTransform: 'capitalize' }}
+              >
+                {activeCafe.status}
+              </span>
+            </div>
+            <span>{activeCafe.city} &bull; Card Loyalty</span>
+          </div>
+        )}
+      </aside>
+
+      {/* Main Column: Quick Access Topbar + Active Page */}
+      <div className="portal-main">
+        <header className="portal-topbar">
+          <div className="portal-topbar-inner">
+            <div className="quick-access-bar" aria-label="Quick access options">
+              <span className="quick-access-label">Quick Access</span>
+              <button type="button" className="qa-chip" onClick={() => setActiveTab('reception')}>
+                + Log Visit
+              </button>
+              <button type="button" className="qa-chip" onClick={() => setActiveTab('campaigns')}>
+                Send Campaign
+              </button>
+              <button type="button" className="qa-chip" onClick={() => setActiveTab('customers')}>
+                Customer Data
+              </button>
+              <button type="button" className="qa-chip" onClick={() => setActiveTab('analysis')}>
+                Analysis
+              </button>
+            </div>
+
+            <div className="auth-bar">
+              {isAgencyAdmin && cafes.length > 0 && activeTab !== 'agency' && (
+                <select
+                  aria-label="Switch active cafe account"
+                  value={activeCafe?.id || ''}
+                  onChange={(e) => {
+                    setSelectedCafeId(e.target.value);
+                    setActiveCustomerId(null);
+                    setRfmFilter('all');
+                    setSegmentFilter('all');
+                  }}
+                  style={{ width: 'auto', padding: '5px 9px', fontSize: '0.76rem' }}
+                >
+                  {cafes.map((c, idx) => (
+                    <option key={c.id} value={c.id}>
+                      Acc {idx + 1}: {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowLanding(true)}>
+                Homepage
+              </button>
+              <span className="badge badge-neutral">
+                {isAgencyAdmin ? 'Agency Owner' : user.email}
+              </span>
+              <span className="avatar-circle" title={user.email || 'Account'}>
+                {userInitials}
+              </span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => signOut(auth)}>
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div className="shell">
         {/* Alerts */}
         {authError && (
           <div className="banner banner-error" role="alert">
@@ -1511,7 +1656,7 @@ export default function App() {
                                     onClick={() => {
                                       setSelectedCafeId(c.id);
                                       setActiveCustomerId(null);
-                                      setActiveTab('reception');
+                                      setActiveTab('home');
                                     }}
                                   >
                                     Open
@@ -1919,6 +2064,70 @@ export default function App() {
           </>
           );
         })()}
+
+      {/* ==================== CAFE OWNER: HOME PAGE (2x2 CHARTS) ==================== */}
+      {user && activeCafe && activeTab === 'home' && (
+        <>
+          <div className="agency-hero">
+            <div>
+              <div className="lp-eyebrow">HOME OVERVIEW &bull; {activeCafe.city.toUpperCase()}</div>
+              <h1 className="lp-serif">{activeCafe.name}, at a glance.</h1>
+              <p>
+                Real returning guests, average order amount, inactive rate, and regular customer ratio from your live records.
+              </p>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ whiteSpace: 'nowrap' }}
+                onClick={() => setActiveTab('reception')}
+              >
+                + Register / Log Visit
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ whiteSpace: 'nowrap' }}
+                onClick={() => setActiveTab('analysis')}
+              >
+                Advanced Analysis &rarr;
+              </button>
+            </div>
+          </div>
+
+          <CafeHomeCharts
+            customers={cafeCustomers}
+            visits={cafeVisits}
+            report={activeReport}
+            avgOrderDefault={activeCafe.avgOrderInr}
+            onOpenAnalysis={() => setActiveTab('analysis')}
+          />
+
+          <div className="kpi-grid">
+            <div className="kpi-card">
+              <div className="kpi-label">Customers</div>
+              <div className="kpi-value tabular">{cafeCustomers.length}</div>
+              <div className="kpi-sub">{activeCafe.name}</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Total Visits</div>
+              <div className="kpi-value tabular">{totalVisits}</div>
+              <div className="kpi-sub">Recorded at reception</div>
+            </div>
+            <div className="kpi-card mint">
+              <div className="kpi-label">Total Spend</div>
+              <div className="kpi-value tabular">&#8377;{totalRevenue.toLocaleString('en-IN')}</div>
+              <div className="kpi-sub">Tracked bills</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Est. WhatsApp Spend</div>
+              <div className="kpi-value tabular">&#8377;{totalWaCost.toFixed(2)}</div>
+              <div className="kpi-sub">Meta India rates</div>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* ==================== CAFE OWNER: RECEPTION & CUSTOMERS (NO QR) ==================== */}
       {user && activeCafe && activeTab === 'reception' && (() => {
@@ -2840,9 +3049,9 @@ export default function App() {
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      onClick={() => setActiveTab('stats')}
+                      onClick={() => setActiveTab('campaigns')}
                     >
-                      Go to AI WhatsApp Campaigns &rarr;
+                      Go to Campaigns &rarr;
                     </button>
                   </div>
                 ) : (
@@ -2924,43 +3133,46 @@ export default function App() {
         );
       })()}
 
-      {/* ==================== AI & WHATSAPP STATS TAB ==================== */}
-      {user && activeCafe && activeTab === 'stats' && (
+      {/* ==================== CAFE OWNER: CUSTOMER DATA PAGE ==================== */}
+      {user && activeCafe && activeTab === 'customers' && (
         <>
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-label">Customers</div>
-              <div className="kpi-value tabular">{cafeCustomers.length}</div>
-              <div className="kpi-sub">{activeCafe.name}</div>
+          <div className="agency-hero">
+            <div>
+              <div className="lp-eyebrow">CUSTOMER DATA &bull; {activeCafe.name.toUpperCase()}</div>
+              <h1 className="lp-serif">Every guest, organized.</h1>
+              <p>
+                Search by name, phone, or 4-digit card ID, and filter regulars, birthdays, win-back guests, or 1–5 RFM groups.
+              </p>
             </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Total Visits</div>
-              <div className="kpi-value tabular">{totalVisits}</div>
-              <div className="kpi-sub">Recorded at reception</div>
-            </div>
-            <div className="kpi-card mint">
-              <div className="kpi-label">Total Spend</div>
-              <div className="kpi-value tabular">&#8377;{totalRevenue.toLocaleString('en-IN')}</div>
-              <div className="kpi-sub">Tracked bills</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Est. WhatsApp Spend</div>
-              <div className="kpi-value tabular">&#8377;{totalWaCost.toFixed(2)}</div>
-              <div className="kpi-sub">Meta India rates</div>
-            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => setActiveTab('reception')}
+            >
+              + Add Customer
+            </button>
           </div>
 
-          <div className="grid-2 grid-2-rev">
-            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Customer Records &amp; Segments</h2>
-                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
-                    {rfmFilter !== 'all' && activeReport
-                      ? `Showing RFM group: ${RFM_SEGMENTS_ORDER.find((s) => s.key === rfmFilter)?.label || rfmFilter}`
-                      : 'Grouped automatically by visit frequency, birthday & 1–5 RFM score'}
-                  </p>
-                </div>
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Customer Records &amp; Segments</h2>
+                <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.8rem' }}>
+                  {rfmFilter !== 'all' && activeReport
+                    ? `Showing RFM group: ${RFM_SEGMENTS_ORDER.find((s) => s.key === rfmFilter)?.label || rfmFilter}`
+                    : `${filteredCustomers.length} of ${cafeCustomers.length} guests shown`}
+                </p>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                <input
+                  type="text"
+                  aria-label="Search customers"
+                  placeholder="Search name, phone or card ID"
+                  value={customerSearch}
+                  onChange={(e) => setCustomerSearch(e.target.value)}
+                  style={{ width: '210px', padding: '7px 11px', fontSize: '0.8rem' }}
+                />
                 <div className="segmented">
                   {(
                     [
@@ -2983,6 +3195,7 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+              </div>
               </div>
 
               <div className="table-wrap">
@@ -3059,8 +3272,60 @@ export default function App() {
                 </table>
               </div>
             </div>
+          </>
+      )}
 
-            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      {/* ==================== CAFE OWNER: CAMPAIGNS PAGE ==================== */}
+      {user && activeCafe && activeTab === 'campaigns' && (
+        <>
+          <div className="agency-hero">
+            <div>
+              <div className="lp-eyebrow">CAMPAIGNS &bull; {activeCafe.name.toUpperCase()}</div>
+              <h1 className="lp-serif">Bring guests back on WhatsApp.</h1>
+              <p>
+                Send birthday, win-back, VIP regular, or festival offers. Every marketing send creates a tracked coupon automatically.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => setActiveTab('analysis')}
+            >
+              Coupon Results (E) &rarr;
+            </button>
+          </div>
+
+          <div className="kpi-grid">
+            <div className="kpi-card">
+              <div className="kpi-label">Opted-in Guests</div>
+              <div className="kpi-value tabular">
+                {cafeCustomers.filter((c) => c.optedInWhatsApp).length}
+              </div>
+              <div className="kpi-sub">Can receive offers</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Coupons Issued</div>
+              <div className="kpi-value tabular">{cafeCoupons.length}</div>
+              <div className="kpi-sub">
+                {cafeCoupons.filter((cp) => cp.status === 'redeemed').length} redeemed
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Messages Logged</div>
+              <div className="kpi-value tabular">{cafeMessages.length}</div>
+              <div className="kpi-sub">
+                {cafeMessages.filter((m) => m.category === 'Marketing').length} marketing
+              </div>
+            </div>
+            <div className="kpi-card mint">
+              <div className="kpi-label">Est. WhatsApp Spend</div>
+              <div className="kpi-value tabular">&#8377;{totalWaCost.toFixed(2)}</div>
+              <div className="kpi-sub">Meta India rates</div>
+            </div>
+          </div>
+
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: '1.05rem' }}>AI WhatsApp Campaigns</h2>
@@ -3165,7 +3430,7 @@ export default function App() {
               <div className="divider">
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '8px' }}>
                   <strong>WhatsApp Outbox</strong>
-                  <span className="muted">Latest 4</span>
+                  <span className="muted">Latest {Math.min(12, cafeMessages.length)}</span>
                 </div>
                 {cafeMessages.length === 0 ? (
                   <div className="subcard muted" style={{ fontSize: '0.8rem', textAlign: 'center' }}>
@@ -3173,7 +3438,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {cafeMessages.slice(0, 4).map((m) => (
+                    {cafeMessages.slice(0, 12).map((m) => (
                       <div key={m.id} className="subcard" style={{ padding: '10px 12px', fontSize: '0.8rem' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
                           <strong>{m.customerName} (#{m.loyaltyId})</strong>
@@ -3185,10 +3450,179 @@ export default function App() {
                   </div>
                 )}
               </div>
+          </div>
+        </>
+      )}
+
+      {/* ==================== CAFE OWNER: REFERRAL PROGRAM PAGE ==================== */}
+      {user && activeCafe && activeTab === 'referrals' && (
+        <>
+          <div className="agency-hero">
+            <div>
+              <div className="lp-eyebrow">REFERRAL PROGRAM &bull; {activeCafe.name.toUpperCase()}</div>
+              <h1 className="lp-serif">Turn regulars into word-of-mouth.</h1>
+              <p>
+                Prepare a simple friend-invite offer for your loyal guests. Automated referral payout tracking can be enabled once you finalize your reward rule.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => setActiveTab('customers')}
+            >
+              Pick Regular Guests &rarr;
+            </button>
+          </div>
+
+          <div className="grid-2">
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.05rem' }}>How it works</h2>
+                <p className="muted" style={{ margin: '3px 0 0', fontSize: '0.82rem' }}>
+                  Simple 3-step referral flow with zero app downloads or QR codes.
+                </p>
+              </div>
+              <div className="subcard" style={{ fontSize: '0.84rem', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div><strong>1. Share invite:</strong> Hand a regular guest or message them their 4-digit Card ID invite note.</div>
+                <div><strong>2. Friend visits:</strong> At the counter, the friend mentions that Card ID during Visit #1.</div>
+                <div><strong>3. Both get rewarded:</strong> Reward both guests on their coffee bill and log the visit at Reception Register.</div>
+              </div>
+              <div className="af-readiness-box">
+                <strong>Tracking note:</strong> Automated referral code attribution is not yet enabled on the database ledger, so no referral conversion numbers are shown here. Use the invite message builder on the right to start sharing manually today.
+              </div>
+            </div>
+
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.05rem' }}>WhatsApp invite message builder</h2>
+                <p className="muted" style={{ margin: '3px 0 0', fontSize: '0.82rem' }}>
+                  Customize your friend-referral copy and copy it to share with your VIP regulars.
+                </p>
+              </div>
+              <label className="field-label" htmlFor="referralOfferText">Offer wording</label>
+              <textarea
+                id="referralOfferText"
+                rows={4}
+                value={referralOfferText}
+                onChange={(e) => {
+                  setReferralOfferText(e.target.value);
+                  setReferralCopied(false);
+                }}
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  border: '1px solid var(--border-strong)',
+                  background: 'var(--bg)',
+                  color: 'var(--ink)',
+                  fontFamily: 'inherit',
+                  fontSize: '0.86rem',
+                  resize: 'vertical'
+                }}
+              />
+              <div className="subcard" style={{ fontSize: '0.82rem' }}>
+                <div className="muted" style={{ fontSize: '0.72rem', marginBottom: '4px' }}>Preview</div>
+                <div>
+                  {`Invite from ${activeCafe.name}! ${referralOfferText}`}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  const text = `Invite from ${activeCafe.name}! ${referralOfferText}`;
+                  void navigator.clipboard?.writeText(text);
+                  setReferralCopied(true);
+                }}
+              >
+                {referralCopied ? 'Copied to clipboard!' : 'Copy referral message'}
+              </button>
             </div>
           </div>
         </>
       )}
+
+      {/* ==================== CAFE OWNER: PAYMENT & USAGE PAGE ==================== */}
+      {user && activeCafe && activeTab === 'payment' && (() => {
+        const marketingMsgs = cafeMessages.filter((m) => m.category === 'Marketing');
+        const utilityMsgs = cafeMessages.filter((m) => m.category === 'Utility');
+        const marketingCost = marketingMsgs.reduce((s, m) => s + m.costInr, 0);
+        const utilityCost = utilityMsgs.reduce((s, m) => s + m.costInr, 0);
+        return (
+          <>
+            <div className="agency-hero">
+              <div>
+                <div className="lp-eyebrow">PAYMENT &amp; USAGE &bull; {activeCafe.name.toUpperCase()}</div>
+                <h1 className="lp-serif">Transparent plan &amp; message costs.</h1>
+                <p>
+                  Live breakdown of your café account status, estimated WhatsApp API fees, and tracked counter bills.
+                </p>
+              </div>
+              <span
+                className={`badge ${
+                  activeCafe.status === 'active'
+                    ? 'badge-success'
+                    : activeCafe.status === 'paused'
+                    ? 'badge-danger'
+                    : 'badge-warn'
+                }`}
+                style={{ textTransform: 'capitalize', padding: '6px 12px', fontSize: '0.78rem' }}
+              >
+                Plan Status: {activeCafe.status}
+              </span>
+            </div>
+
+            <div className="kpi-grid">
+              <div className="kpi-card mint">
+                <div className="kpi-label">Est. WhatsApp Spend</div>
+                <div className="kpi-value tabular">&#8377;{totalWaCost.toFixed(2)}</div>
+                <div className="kpi-sub">Meta India rates</div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Marketing Messages</div>
+                <div className="kpi-value tabular">&#8377;{marketingCost.toFixed(2)}</div>
+                <div className="kpi-sub tabular">{marketingMsgs.length} sent (~&#8377;1.02 each)</div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Utility Receipts</div>
+                <div className="kpi-value tabular">&#8377;{utilityCost.toFixed(2)}</div>
+                <div className="kpi-sub tabular">{utilityMsgs.length} sent (~&#8377;0.14 each)</div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Tracked Bill Revenue</div>
+                <div className="kpi-value tabular">&#8377;{totalRevenue.toLocaleString('en-IN')}</div>
+                <div className="kpi-sub tabular">{totalVisits} total visits</div>
+              </div>
+            </div>
+
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Billing details</h2>
+              <div className="subcard" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', fontSize: '0.84rem' }}>
+                <div>
+                  <div className="muted" style={{ fontSize: '0.74rem' }}>Café Account</div>
+                  <strong>{activeCafe.name}</strong>
+                </div>
+                <div>
+                  <div className="muted" style={{ fontSize: '0.74rem' }}>Owner Email</div>
+                  <strong>{activeCafe.ownerEmail}</strong>
+                </div>
+                <div>
+                  <div className="muted" style={{ fontSize: '0.74rem' }}>City</div>
+                  <strong>{activeCafe.city}</strong>
+                </div>
+                <div>
+                  <div className="muted" style={{ fontSize: '0.74rem' }}>Default Avg Order</div>
+                  <strong className="tabular">&#8377;{activeCafe.avgOrderInr.toLocaleString('en-IN')}</strong>
+                </div>
+              </div>
+              <p className="muted" style={{ margin: 0, fontSize: '0.8rem' }}>
+                No card or online checkout is connected inside this dashboard. Subscription billing and Meta WhatsApp settlement are managed directly with your BrewLoop agency partner (figures above reflect estimated logged message rates, not paid invoices).
+              </p>
+            </div>
+          </>
+        );
+      })()}
       </div>
 
       <footer className="portal-footer">
@@ -3200,6 +3634,7 @@ export default function App() {
         </span>
         <span>Partner caf&eacute;s &amp; reception workflow synced live.</span>
       </footer>
+      </div>
     </div>
   );
 }
