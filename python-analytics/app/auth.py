@@ -101,6 +101,15 @@ def require_admin(
     return caller
 
 
+def _owner_binding_matches(owner_id: str, owner_email: str, caller: VerifiedCaller) -> bool:
+    """Require a supplied UID or email binding to match the verified caller."""
+    normalized_id = (owner_id or "").strip()
+    normalized_email = (owner_email or "").strip().lower()
+    return bool(normalized_id and normalized_id == caller.uid) or bool(
+        normalized_email and normalized_email == caller.email
+    )
+
+
 def require_cafe_access(caller: VerifiedCaller, cafe: CafeInput) -> None:
     """Allow verified agency admin, or verified owner matching ownerId/ownerEmail."""
     if caller.is_admin:
@@ -111,13 +120,7 @@ def require_cafe_access(caller: VerifiedCaller, cafe: CafeInput) -> None:
             detail="Verified email required to access cafe analytics",
         )
 
-    cafe_owner_id = (cafe.ownerId or "").strip()
-    cafe_owner_email = (cafe.ownerEmail or "").strip().lower()
-
-    matches_uid = bool(cafe_owner_id and caller.uid == cafe_owner_id)
-    matches_email = bool(cafe_owner_email and caller.email == cafe_owner_email)
-
-    if not (matches_uid or matches_email):
+    if not _owner_binding_matches(cafe.ownerId, cafe.ownerEmail, caller):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this cafe",
@@ -140,26 +143,15 @@ def require_legacy_payload_access(
             detail="Verified email required to access cafe analytics",
         )
 
-    top_owner_id = (owner_id or "").strip()
-    top_owner_email = (owner_email or "").strip().lower()
-    if top_owner_id or top_owner_email:
-        if not (
-            (top_owner_id and caller.uid == top_owner_id)
-            or (top_owner_email and caller.email == top_owner_email)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have access to this cafe",
-            )
+    if not _owner_binding_matches(owner_id, owner_email, caller):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this cafe",
+        )
 
     for record in (*customers, *messages):
-        rec_owner_id = (record.ownerId or "").strip()
-        rec_owner_email = (record.ownerEmail or "").strip().lower()
-        if rec_owner_id or rec_owner_email:
-            matches_uid = bool(rec_owner_id and caller.uid == rec_owner_id)
-            matches_email = bool(rec_owner_email and caller.email == rec_owner_email)
-            if not (matches_uid or matches_email):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Cross-tenant record rejected",
-                )
+        if not _owner_binding_matches(record.ownerId, record.ownerEmail, caller):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant or unscoped record rejected",
+            )

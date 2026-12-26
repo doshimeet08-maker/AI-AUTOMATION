@@ -17,114 +17,114 @@ class _InputModel(BaseModel):
 
 
 class CafeInput(_InputModel):
-    id: str = ""
-    ownerId: str = ""
-    ownerEmail: str = ""
-    name: str = "Cafe"
-    slug: str = ""
-    city: str = ""
-    loyaltyMode: str = "hybrid"
-    status: str = "pilot"
+    id: str = Field(default="", max_length=128)
+    ownerId: str = Field(default="", max_length=128)
+    ownerEmail: str = Field(default="", max_length=320)
+    name: str = Field(default="Cafe", max_length=80)
+    slug: str = Field(default="", max_length=40)
+    city: str = Field(default="", max_length=60)
+    loyaltyMode: str = Field(default="hybrid", max_length=32)
+    status: str = Field(default="pilot", max_length=32)
     avgOrderInr: float = 350.0
-    createdAt: str = ""
+    createdAt: str = Field(default="", max_length=40)
 
 
 class CustomerInput(_InputModel):
-    id: str = ""
-    ownerId: str = ""
-    ownerEmail: str = ""
-    cafeId: str = ""
-    loyaltyId: str = ""
-    name: str = "Guest"
-    phone: str = ""
-    dob: str = ""
-    cardType: str = "qr"
+    id: str = Field(default="", max_length=128)
+    ownerId: str = Field(default="", max_length=128)
+    ownerEmail: str = Field(default="", max_length=320)
+    cafeId: str = Field(default="", max_length=128)
+    loyaltyId: str = Field(default="", max_length=16)
+    name: str = Field(default="Guest", max_length=80)
+    phone: str = Field(default="", max_length=32)
+    dob: str = Field(default="", max_length=16)
+    cardType: str = Field(default="qr", max_length=32)
     visits: int = 0
     totalSpentInr: float = 0.0
-    lastVisitAt: str = ""
+    lastVisitAt: str = Field(default="", max_length=40)
     pendingCheckIn: bool = False
-    activeOffer: str = ""
+    activeOffer: str = Field(default="", max_length=500)
     offerRedeemed: bool = False
     optedInWhatsApp: bool = False
-    createdAt: str = ""
+    createdAt: str = Field(default="", max_length=40)
 
 
 class MessageInput(_InputModel):
-    id: str = ""
-    ownerId: str = ""
-    ownerEmail: str = ""
-    cafeId: str = ""
-    customerId: str = ""
-    customerName: str = ""
-    loyaltyId: str = ""
-    category: str = ""
-    triggerType: str = ""
+    id: str = Field(default="", max_length=128)
+    ownerId: str = Field(default="", max_length=128)
+    ownerEmail: str = Field(default="", max_length=320)
+    cafeId: str = Field(default="", max_length=128)
+    customerId: str = Field(default="", max_length=128)
+    customerName: str = Field(default="", max_length=80)
+    loyaltyId: str = Field(default="", max_length=16)
+    category: str = Field(default="", max_length=32)
+    triggerType: str = Field(default="", max_length=32)
     costInr: float = 0.0
-    body: str = ""
-    createdAt: str = ""
+    body: str = Field(default="", max_length=500)
+    createdAt: str = Field(default="", max_length=40)
 
 
 class VisitInput(_InputModel):
-    id: str = ""
-    ownerId: str = ""
-    ownerEmail: str = ""
-    cafeId: str = ""
-    customerId: str = ""
-    customerName: str = ""
-    loyaltyId: str = ""
+    id: str = Field(default="", max_length=128)
+    ownerId: str = Field(default="", max_length=128)
+    ownerEmail: str = Field(default="", max_length=320)
+    cafeId: str = Field(default="", max_length=128)
+    customerId: str = Field(default="", max_length=128)
+    customerName: str = Field(default="", max_length=80)
+    loyaltyId: str = Field(default="", max_length=16)
     grossAmountInr: float = 0.0
     discountAmountInr: float = 0.0
     netAmountInr: float = 0.0
-    couponId: str = ""
+    couponId: str = Field(default="", max_length=128)
     isFirstVisit: bool = False
-    visitedAt: str = ""
-    createdAt: str = ""
+    visitedAt: str = Field(default="", max_length=40)
+    createdAt: str = Field(default="", max_length=40)
 
 
 class CouponInput(_InputModel):
-    id: str = ""
-    ownerId: str = ""
-    ownerEmail: str = ""
-    cafeId: str = ""
-    customerId: str = ""
-    customerName: str = ""
-    loyaltyId: str = ""
-    campaignName: str = ""
-    triggerType: str = ""
-    offerText: str = ""
+    id: str = Field(default="", max_length=128)
+    ownerId: str = Field(default="", max_length=128)
+    ownerEmail: str = Field(default="", max_length=320)
+    cafeId: str = Field(default="", max_length=128)
+    customerId: str = Field(default="", max_length=128)
+    customerName: str = Field(default="", max_length=80)
+    loyaltyId: str = Field(default="", max_length=16)
+    campaignName: str = Field(default="", max_length=80)
+    triggerType: str = Field(default="", max_length=32)
+    offerText: str = Field(default="", max_length=500)
     discountValueInr: float = 0.0
     msgCostInr: float = 0.0
-    status: str = "issued"
-    issuedAt: str = ""
-    redeemedAt: str = ""
-    redeemedVisitId: str = ""
+    status: str = Field(default="issued", max_length=16)
+    issuedAt: str = Field(default="", max_length=40)
+    redeemedAt: str = Field(default="", max_length=40)
+    redeemedVisitId: str = Field(default="", max_length=128)
     redeemedBillInr: float = 0.0
 
 
 class CafeAnalyticsRequest(_InputModel):
     cafe: CafeInput
-    customers: list[CustomerInput] = Field(default_factory=list)
-    messages: list[MessageInput] = Field(default_factory=list)
-    visits: list[VisitInput] = Field(default_factory=list)
-    coupons: list[CouponInput] = Field(default_factory=list)
+    customers: list[CustomerInput] = Field(default_factory=list, max_length=5000)
+    messages: list[MessageInput] = Field(default_factory=list, max_length=5000)
+    visits: list[VisitInput] = Field(default_factory=list, max_length=5000)
+    coupons: list[CouponInput] = Field(default_factory=list, max_length=5000)
 
 
 class AgencyAnalyticsRequest(_InputModel):
-    cafes: list[CafeInput] = Field(default_factory=list)
-    customers: list[CustomerInput] = Field(default_factory=list)
-    messages: list[MessageInput] = Field(default_factory=list)
-    visits: list[VisitInput] = Field(default_factory=list)
-    coupons: list[CouponInput] = Field(default_factory=list)
+    cafes: list[CafeInput] = Field(default_factory=list, max_length=1000)
+    customers: list[CustomerInput] = Field(default_factory=list, max_length=5000)
+    messages: list[MessageInput] = Field(default_factory=list, max_length=5000)
+    visits: list[VisitInput] = Field(default_factory=list, max_length=5000)
+    coupons: list[CouponInput] = Field(default_factory=list, max_length=5000)
 
 
 class LegacyAnalyzeRequest(_InputModel):
-    cafeId: str = ""
-    ownerId: str = ""
-    ownerEmail: str = ""
-    cafeName: str = "Cafe"
+    cafeId: str = Field(default="", max_length=128)
+    ownerId: str = Field(default="", max_length=128)
+    ownerEmail: str = Field(default="", max_length=320)
+    cafeName: str = Field(default="Cafe", max_length=80)
     avgOrderInr: float = 350.0
-    customers: list[CustomerInput] = Field(default_factory=list)
-    messages: list[MessageInput] = Field(default_factory=list)
+    customers: list[CustomerInput] = Field(default_factory=list, max_length=5000)
+    messages: list[MessageInput] = Field(default_factory=list, max_length=5000)
 
 
 # ---------------------------------------------------------------------------
