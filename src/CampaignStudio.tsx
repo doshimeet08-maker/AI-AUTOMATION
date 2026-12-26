@@ -69,7 +69,7 @@ interface CampaignStudioProps {
   getSegmentKey: (c: Customer) => 'birthday' | 'inactive' | 'regular' | 'new';
 }
 
-type AudienceMode = 'preset' | 'manual' | 'ai';
+type AudienceMode = 'preset' | 'manual' | 'ai' | 'pick';
 
 function daysSinceLastVisit(c: Customer): number {
   const ts = new Date(c.lastVisitAt || c.createdAt).getTime();
@@ -123,6 +123,8 @@ export default function CampaignStudio({
   const [minSpendInr, setMinSpendInr] = useState('0');
   const [minInactiveDays, setMinInactiveDays] = useState('0');
   const [aiConditionText, setAiConditionText] = useState('2+ visits & ₹500+ spend');
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
+  const [customerPickSearch, setCustomerPickSearch] = useState('');
   const [triggerType, setTriggerType] = useState<CampaignMessage['triggerType']>('winback');
   const [headerImage, setHeaderImage] = useState<string>('/campaigns/winback_offer.jpg');
   const [customImageUrl, setCustomImageUrl] = useState('');
@@ -134,16 +136,24 @@ export default function CampaignStudio({
   const [validityNote, setValidityNote] = useState('Valid until Sunday');
   const [sendTiming, setSendTiming] = useState<'now' | 'peak_ist'>('now');
 
+  const optedInCustomers = useMemo(
+    () => customers.filter((c) => c.optedInWhatsApp),
+    [customers]
+  );
+
   const matchingGuests = useMemo(() => {
-    const optedIn = customers.filter((c) => c.optedInWhatsApp);
+    if (audienceMode === 'pick') {
+      const idSet = new Set(selectedCustomerIds);
+      return optedInCustomers.filter((c) => idSet.has(c.id));
+    }
     if (audienceMode === 'preset') {
-      return optedIn.filter((c) => audience === 'all' || getSegmentKey(c) === audience);
+      return optedInCustomers.filter((c) => audience === 'all' || getSegmentKey(c) === audience);
     }
     if (audienceMode === 'manual') {
       const reqVisits = Math.max(0, Number(minVisits) || 0);
       const reqSpend = Math.max(0, Number(minSpendInr) || 0);
       const reqDays = Math.max(0, Number(minInactiveDays) || 0);
-      return optedIn.filter(
+      return optedInCustomers.filter(
         (c) =>
           c.visits >= reqVisits &&
           c.totalSpentInr >= reqSpend &&
@@ -151,7 +161,7 @@ export default function CampaignStudio({
       );
     }
     const parsed = parseAiCondition(aiConditionText);
-    return optedIn.filter((c) => {
+    return optedInCustomers.filter((c) => {
       const okMinV = c.visits >= parsed.minVisits;
       const okMaxV = parsed.maxVisits === null || c.visits <= parsed.maxVisits;
       const okSpend = c.totalSpentInr >= parsed.minSpend;
@@ -159,8 +169,9 @@ export default function CampaignStudio({
       return okMinV && okMaxV && okSpend && okDays;
     });
   }, [
-    customers,
+    optedInCustomers,
     audienceMode,
+    selectedCustomerIds,
     audience,
     minVisits,
     minSpendInr,
@@ -319,6 +330,13 @@ export default function CampaignStudio({
                 >
                   AI Condition
                 </button>
+                <button
+                  type="button"
+                  className={audienceMode === 'pick' ? 'active' : ''}
+                  onClick={() => setAudienceMode('pick')}
+                >
+                  Pick Customers
+                </button>
               </div>
             </div>
 
@@ -407,6 +425,93 @@ export default function CampaignStudio({
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {audienceMode === 'pick' && (
+              <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px' }}>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    aria-label="Search opted-in customers"
+                    placeholder="Search name, card ID, or phone"
+                    value={customerPickSearch}
+                    onChange={(e) => setCustomerPickSearch(e.target.value)}
+                    style={{ flex: '1 1 160px', padding: '6px 10px', fontSize: '0.78rem' }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setSelectedCustomerIds(optedInCustomers.map((c) => c.id))}
+                  >
+                    Select All ({optedInCustomers.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setSelectedCustomerIds([])}
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                {optedInCustomers.length === 0 ? (
+                  <div className="muted" style={{ fontSize: '0.78rem', padding: '8px 0' }}>
+                    No opted-in customers available yet.
+                  </div>
+                ) : (
+                  <div style={{ maxHeight: '170px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {optedInCustomers
+                      .filter((c) => {
+                        const q = customerPickSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          c.name.toLowerCase().includes(q) ||
+                          c.loyaltyId.toLowerCase().includes(q) ||
+                          c.phone.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((c) => {
+                        const checked = selectedCustomerIds.includes(c.id);
+                        return (
+                          <label
+                            key={c.id}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '8px',
+                              padding: '6px 8px',
+                              borderRadius: '8px',
+                              background: checked ? 'rgba(167, 243, 208, 0.1)' : 'transparent',
+                              cursor: 'pointer',
+                              fontSize: '0.8rem'
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setSelectedCustomerIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, c.id]
+                                      : prev.filter((id) => id !== c.id)
+                                  );
+                                }}
+                                style={{ accentColor: 'var(--accent)', width: '15px', height: '15px' }}
+                              />
+                              <strong>{c.name}</strong>
+                              <span className="muted tabular">#{c.loyaltyId}</span>
+                            </span>
+                            <span className="muted tabular" style={{ fontSize: '0.74rem' }}>
+                              {c.visits}v &bull; &#8377;{c.totalSpentInr.toLocaleString('en-IN')}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
               </div>
             )}
           </div>
