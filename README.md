@@ -1,4 +1,4 @@
-# Sugar Rocktech — Cafe Loyalty & WhatsApp Automation
+# Sugar RockTech — Cafe Loyalty & WhatsApp Automation
 
 Multi-tenant Agency & Cafe Loyalty platform built on Google Cloud Run, Firebase Auth, Firestore, and a Python statistical analytics microservice.
 
