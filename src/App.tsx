@@ -35,6 +35,7 @@ import {
 } from './types';
 import LandingPage from './LandingPage';
 import CafeHomeCharts from './CafeHomeCharts';
+import CampaignStudio from './CampaignStudio';
 
 type TabId =
   | 'agency'
@@ -3408,6 +3409,51 @@ export default function App() {
               <div className="kpi-sub">Meta India rates</div>
             </div>
           </div>
+
+          <CampaignStudio
+            cafe={activeCafe}
+            customers={cafeCustomers}
+            busy={busy}
+            isCafePaused={isCafePaused}
+            aiBusy={aiBusy}
+            getSegmentKey={(c) => getSegment(c).key}
+            onGenerateAi={async (trig, hint) => {
+              const u = await ensureSignedIn();
+              if (!u) return null;
+              setAiBusy(true);
+              setErrorMsg(null);
+              try {
+                const idToken = await u.getIdToken();
+                const res = await fetch('/api/generate-message', {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${idToken}`
+                  },
+                  body: JSON.stringify({
+                    cafeId: activeCafe.id,
+                    triggerType: trig,
+                    festival,
+                    customHint: hint
+                  })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Failed to generate message');
+                return {
+                  message: String(data.message || ''),
+                  source: data.source === 'gemini' ? 'gemini' : 'template'
+                };
+              } catch (err) {
+                setErrorMsg(err instanceof Error ? err.message : 'AI message generation failed.');
+                return null;
+              } finally {
+                setAiBusy(false);
+              }
+            }}
+            onLaunchCampaign={async (seg, trig, label, buildBody) => {
+              await handleRunAiTrigger(seg, trig, label, buildBody);
+            }}
+          />
 
           {/* AI Message Composer & Smart Send-Time Scheduler */}
           <div className="grid-2">
