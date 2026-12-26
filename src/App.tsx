@@ -1204,7 +1204,8 @@ export default function App() {
     triggerType: CampaignMessage['triggerType'],
     label: string,
     buildBody: (c: Customer, cafeName: string) => string,
-    overrideCafe?: CafeProfile
+    overrideCafe?: CafeProfile,
+    overrideTargets?: Customer[]
   ) {
     const targetCafe = overrideCafe || activeCafe;
     if (!targetCafe) return;
@@ -1216,9 +1217,11 @@ export default function App() {
     if (!u) return;
 
     const scopeCustomers = customers.filter((c) => c.cafeId === targetCafe.id);
-    const targets = scopeCustomers.filter(
-      (c) => c.optedInWhatsApp && (targetSegment === 'all' || getSegment(c).key === targetSegment)
-    );
+    const targets = overrideTargets
+      ? overrideTargets.filter((c) => c.optedInWhatsApp && c.cafeId === targetCafe.id)
+      : scopeCustomers.filter(
+          (c) => c.optedInWhatsApp && (targetSegment === 'all' || getSegment(c).key === targetSegment)
+        );
     if (targets.length === 0) {
       setBannerMsg(`No opted-in customers match "${label}" in ${targetCafe.name}.`);
       return;
@@ -3450,8 +3453,8 @@ export default function App() {
                 setAiBusy(false);
               }
             }}
-            onLaunchCampaign={async (seg, trig, label, buildBody) => {
-              await handleRunAiTrigger(seg, trig, label, buildBody);
+            onLaunchCampaign={async (seg, trig, label, buildBody, targets) => {
+              await handleRunAiTrigger(seg, trig, label, buildBody, undefined, targets);
             }}
           />
 

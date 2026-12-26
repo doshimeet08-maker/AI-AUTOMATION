@@ -63,9 +63,47 @@ interface CampaignStudioProps {
     targetSegment: 'all' | 'birthday' | 'inactive' | 'regular',
     triggerType: CampaignMessage['triggerType'],
     label: string,
-    buildBody: (c: Customer, cafeName: string) => string
+    buildBody: (c: Customer, cafeName: string) => string,
+    overrideTargets?: Customer[]
   ) => Promise<void>;
   getSegmentKey: (c: Customer) => 'birthday' | 'inactive' | 'regular' | 'new';
+}
+
+type AudienceMode = 'preset' | 'manual' | 'ai';
+
+function daysSinceLastVisit(c: Customer): number {
+  const ts = new Date(c.lastVisitAt || c.createdAt).getTime();
+  if (Number.isNaN(ts)) return 0;
+  return Math.max(0, Math.floor((Date.now() - ts) / 86400000));
+}
+
+function parseAiCondition(text: string): {
+  minVisits: number;
+  minSpend: number;
+  minInactiveDays: number;
+  maxVisits: number | null;
+} {
+  const lower = text.toLowerCase();
+  let minVisits = 0;
+  let minSpend = 0;
+  let minInactiveDays = 0;
+  let maxVisits: number | null = null;
+
+  const visitMatch = lower.match(/(\d+)\s*\+?\s*(?:v\b|visit|visits)/);
+  if (visitMatch) minVisits = Number(visitMatch[1]) || 0;
+
+  if (lower.includes('new') || lower.includes('first visit') || lower.includes('1 visit')) {
+    minVisits = 1;
+    maxVisits = 1;
+  }
+
+  const spendMatch = lower.match(/(?:₹|rs\.?|inr)?\s*(\d+)\s*\+?\s*(?:spend|spent|bill|₹)/) || lower.match(/₹\s*(\d+)/);
+  if (spendMatch) minSpend = Number(spendMatch[1]) || 0;
+
+  const daysMatch = lower.match(/(\d+)\s*\+?\s*(?:d\b|day|days)/);
+  if (daysMatch) minInactiveDays = Number(daysMatch[1]) || 0;
+
+  return { minVisits, minSpend, minInactiveDays, maxVisits };
 }
 
 export default function CampaignStudio({
@@ -79,7 +117,12 @@ export default function CampaignStudio({
   getSegmentKey
 }: CampaignStudioProps) {
   const [campaignTitle, setCampaignTitle] = useState('Weekend Comeback Offer');
+  const [audienceMode, setAudienceMode] = useState<AudienceMode>('preset');
   const [audience, setAudience] = useState<'all' | 'birthday' | 'inactive' | 'regular'>('inactive');
+  const [minVisits, setMinVisits] = useState('2');
+  const [minSpendInr, setMinSpendInr] = useState('0');
+  const [minInactiveDays, setMinInactiveDays] = useState('0');
+  const [aiConditionText, setAiConditionText] = useState('2+ visits & ₹500+ spend');
   const [triggerType, setTriggerType] = useState<CampaignMessage['triggerType']>('winback');
   const [headerImage, setHeaderImage] = useState<string>('/campaigns/winback_offer.jpg');
   const [customImageUrl, setCustomImageUrl] = useState('');
@@ -91,13 +134,40 @@ export default function CampaignStudio({
   const [validityNote, setValidityNote] = useState('Valid until Sunday');
   const [sendTiming, setSendTiming] = useState<'now' | 'peak_ist'>('now');
 
-  const matchingGuests = useMemo(
-    () =>
-      customers.filter(
-        (c) => c.optedInWhatsApp && (audience === 'all' || getSegmentKey(c) === audience)
-      ),
-    [customers, audience, getSegmentKey]
-  );
+  const matchingGuests = useMemo(() => {
+    const optedIn = customers.filter((c) => c.optedInWhatsApp);
+    if (audienceMode === 'preset') {
+      return optedIn.filter((c) => audience === 'all' || getSegmentKey(c) === audience);
+    }
+    if (audienceMode === 'manual') {
+      const reqVisits = Math.max(0, Number(minVisits) || 0);
+      const reqSpend = Math.max(0, Number(minSpendInr) || 0);
+      const reqDays = Math.max(0, Number(minInactiveDays) || 0);
+      return optedIn.filter(
+        (c) =>
+          c.visits >= reqVisits &&
+          c.totalSpentInr >= reqSpend &&
+          daysSinceLastVisit(c) >= reqDays
+      );
+    }
+    const parsed = parseAiCondition(aiConditionText);
+    return optedIn.filter((c) => {
+      const okMinV = c.visits >= parsed.minVisits;
+      const okMaxV = parsed.maxVisits === null || c.visits <= parsed.maxVisits;
+      const okSpend = c.totalSpentInr >= parsed.minSpend;
+      const okDays = daysSinceLastVisit(c) >= parsed.minInactiveDays;
+      return okMinV && okMaxV && okSpend && okDays;
+    });
+  }, [
+    customers,
+    audienceMode,
+    audience,
+    minVisits,
+    minSpendInr,
+    minInactiveDays,
+    aiConditionText,
+    getSegmentKey
+  ]);
 
   const sampleGuest = matchingGuests[0] || customers[0] || {
     id: 'sample',
@@ -213,21 +283,49 @@ export default function CampaignStudio({
             )}
           </div>
 
-          <div className="field-group cols-2">
-            <div>
-              <label className="field-label" htmlFor="campTitle">Campaign name</label>
-              <input
-                id="campTitle"
-                type="text"
-                maxLength={80}
-                value={campaignTitle}
-                onChange={(e) => setCampaignTitle(e.target.value)}
-              />
+          <div>
+            <label className="field-label" htmlFor="campTitle">Campaign name</label>
+            <input
+              id="campTitle"
+              type="text"
+              maxLength={80}
+              value={campaignTitle}
+              onChange={(e) => setCampaignTitle(e.target.value)}
+            />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <label className="field-label" style={{ margin: 0 }}>Target audience</label>
+              <div className="segmented" role="group" aria-label="Target audience mode">
+                <button
+                  type="button"
+                  className={audienceMode === 'preset' ? 'active' : ''}
+                  onClick={() => setAudienceMode('preset')}
+                >
+                  Quick
+                </button>
+                <button
+                  type="button"
+                  className={audienceMode === 'manual' ? 'active' : ''}
+                  onClick={() => setAudienceMode('manual')}
+                >
+                  Manual (2+v)
+                </button>
+                <button
+                  type="button"
+                  className={audienceMode === 'ai' ? 'active' : ''}
+                  onClick={() => setAudienceMode('ai')}
+                >
+                  AI Condition
+                </button>
+              </div>
             </div>
-            <div>
-              <label className="field-label" htmlFor="campAudience">Target audience</label>
+
+            {audienceMode === 'preset' && (
               <select
                 id="campAudience"
+                aria-label="Target audience"
                 value={audience}
                 onChange={(e) => {
                   const val = e.target.value as 'all' | 'birthday' | 'inactive' | 'regular';
@@ -243,7 +341,74 @@ export default function CampaignStudio({
                 <option value="birthday">Birthday Week</option>
                 <option value="inactive">At-Risk / Inactive (21d+)</option>
               </select>
-            </div>
+            )}
+
+            {audienceMode === 'manual' && (
+              <div className="field-group cols-3">
+                <div>
+                  <label className="field-label" htmlFor="condMinVisits">Min visits (e.g. 2+v)</label>
+                  <input
+                    id="condMinVisits"
+                    type="number"
+                    min={0}
+                    max={1000}
+                    value={minVisits}
+                    onChange={(e) => setMinVisits(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="condMinSpend">Min spend (&#8377;)</label>
+                  <input
+                    id="condMinSpend"
+                    type="number"
+                    min={0}
+                    step={50}
+                    value={minSpendInr}
+                    onChange={(e) => setMinSpendInr(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="condInactiveDays">Inactive days+</label>
+                  <input
+                    id="condInactiveDays"
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={minInactiveDays}
+                    onChange={(e) => setMinInactiveDays(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            {audienceMode === 'ai' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <input
+                  type="text"
+                  aria-label="AI personalized condition"
+                  placeholder="e.g. 2+ visits & ₹500+ spend, or 3+v 14+ days inactive"
+                  value={aiConditionText}
+                  onChange={(e) => setAiConditionText(e.target.value)}
+                />
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {[
+                    '2+ visits & ₹500+ spend',
+                    '3+v & 14+ days inactive',
+                    'New 1 visit guests',
+                    '₹1500+ spend VIPs'
+                  ].map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      className="qa-chip"
+                      onClick={() => setAiConditionText(chip)}
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -429,7 +594,8 @@ export default function CampaignStudio({
                   audience,
                   triggerType,
                   campaignTitle || 'Custom Campaign',
-                  (c) => personalizeText(messageBody, c)
+                  (c) => personalizeText(messageBody, c),
+                  audienceMode === 'preset' ? undefined : matchingGuests
                 )
               }
             >
