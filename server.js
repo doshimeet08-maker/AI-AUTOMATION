@@ -570,20 +570,36 @@ app.post('/api/ai-chat', async (req, res) => {
     .join('\n');
 
   try {
-    const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: fullPrompt }] }],
-          generationConfig: { maxOutputTokens: isAgency ? 900 : 350, temperature: 0.6 }
-        })
+    const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+    let geminiRes = null;
+    let geminiJson = null;
+    let reply = '';
+
+    for (const modelName of modelsToTry) {
+      geminiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: fullPrompt }] }],
+            generationConfig: { maxOutputTokens: isAgency ? 900 : 350, temperature: 0.6 }
+          })
+        }
+      );
+      geminiJson = await geminiRes.json();
+      reply = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+      if (geminiRes.ok && reply) {
+        break;
       }
-    );
-    const geminiJson = await geminiRes.json();
-    const reply = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!geminiRes.ok || !reply) {
+      const errMsg = String(geminiJson?.error?.message || '');
+      const isTransient = geminiRes.status === 429 || geminiRes.status === 503 || /high demand|unavailable|overloaded/i.test(errMsg);
+      if (!isTransient) {
+        break;
+      }
+    }
+
+    if (!geminiRes || !geminiRes.ok || !reply) {
       res.status(502).json({
         error: geminiJson?.error?.message || 'AI service returned an empty response.'
       });
