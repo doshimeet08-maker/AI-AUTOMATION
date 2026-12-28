@@ -464,6 +464,148 @@ app.post('/api/campaigns/recommend-schedule', async (req, res) => {
   });
 });
 
+const CAFE_AI_CREDITS_LIMIT = 50;
+
+app.post('/api/ai-chat', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+
+  const message = String(req.body?.message || '').trim().slice(0, 1500);
+  const cafeId = typeof req.body?.cafeId === 'string' ? req.body.cafeId : '';
+  const contextSummary = String(req.body?.contextSummary || '').slice(0, 2500);
+
+  if (!message) {
+    res.status(400).json({ error: 'Message is required' });
+    return;
+  }
+
+  const isAgency = Boolean(caller.isAgency);
+  let cafeName = 'your café';
+  let creditsUsed = 0;
+
+  if (!isAgency) {
+    if (!cafeId || !ID_PATTERN.test(cafeId)) {
+      res.status(400).json({ error: 'Valid cafeId is required' });
+      return;
+    }
+    try {
+      const cafeRef = adminDb.collection('cafes').doc(cafeId);
+      const cafeSnap = await cafeRef.get();
+      if (!cafeSnap.exists) {
+        res.status(404).json({ error: 'Cafe not found' });
+        return;
+      }
+      const cafeData = cafeSnap.data() || {};
+      if (!canAccessCafeData(caller, cafeData)) {
+        res.status(403).json({ error: 'Forbidden: you do not own this cafe' });
+        return;
+      }
+      cafeName = String(cafeData.name || 'your café');
+      creditsUsed = Number(cafeData.aiCreditsUsed || 0);
+      if (creditsUsed >= CAFE_AI_CREDITS_LIMIT) {
+        res.status(429).json({
+          error: `You have used all ${CAFE_AI_CREDITS_LIMIT} AI message credits for ${cafeName}.`,
+          creditsUsed,
+          creditsLimit: CAFE_AI_CREDITS_LIMIT
+        });
+        return;
+      }
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to verify cafe credits' });
+      return;
+    }
+  }
+
+  // Block image generation requests for cafe owners
+  if (!isAgency && /\b(generate|create|make|draw)\s+(an?\s+)?(image|photo|picture|logo|poster|banner)\b/i.test(message)) {
+    res.json({
+      source: 'policy',
+      reply: 'I cannot generate images. For campaign visuals, please pick one of the built-in presets in Campaigns or paste your own image URL.',
+      creditsUsed,
+      creditsLimit: CAFE_AI_CREDITS_LIMIT
+    });
+    return;
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    const fallbackReply = isAgency
+      ? 'GEMINI_API_KEY is not configured yet on the server. Once set, I can help you format Excel/CSV data, guide you through Sugar RockTech, and draft campaigns.'
+      : `GEMINI_API_KEY is not configured yet on the server. Meanwhile, for ${cafeName}, you can use the smart templates in Campaigns or ask your agency admin to enable the Gemini API key.`;
+    res.json({
+      source: 'fallback',
+      reply: fallbackReply,
+      creditsUsed,
+      creditsLimit: isAgency ? null : CAFE_AI_CREDITS_LIMIT
+    });
+    return;
+  }
+
+  const systemInstruction = isAgency
+    ? [
+        'You are the Sugar RockTech All-Rounder Agency AI Assistant.',
+        'You help the agency owner with:',
+        '1. Excel / CSV Data Maker: When asked to format or export data into Excel/CSV, output a clean, valid CSV inside a ```csv ... ``` code block so the user can download it with one click.',
+        '2. Website & Dashboard Direction: Explain how to use Home, Cafés, Customers, Reception Register, Campaigns, and Advanced Analysis.',
+        '3. Campaign Strategy & Copywriting: Write WhatsApp loyalty messages and suggest segments.',
+        'Keep answers concise, practical, and easy for non-technical users.'
+      ].join('\n')
+    : [
+        `You are the Sugar RockTech Café Assistant for "${cafeName}".`,
+        'STRICT RULES:',
+        '1. You ONLY help with: (a) writing WhatsApp/loyalty campaign messages (use {FirstName}, {CafeName}, {CardID} placeholders where helpful), and (b) giving simple step-by-step directions on how to use the Sugar RockTech website (Home, Reception Register, Customers, Campaigns, Analysis).',
+        '2. You MUST NOT generate images or image prompts. If asked for an image, politely say image generation is not available and suggest picking a preset or pasting an image URL.',
+        'Keep responses short, friendly, and easy for café staff.'
+      ].join('\n');
+
+  const fullPrompt = [
+    systemInstruction,
+    contextSummary ? `\nContext from dashboard:\n${contextSummary}` : '',
+    `\nUser message:\n${message}`
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    const geminiRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: fullPrompt }] }],
+          generationConfig: { maxOutputTokens: isAgency ? 900 : 350, temperature: 0.6 }
+        })
+      }
+    );
+    const geminiJson = await geminiRes.json();
+    const reply = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!geminiRes.ok || !reply) {
+      res.status(502).json({
+        error: geminiJson?.error?.message || 'AI service returned an empty response.'
+      });
+      return;
+    }
+
+    if (!isAgency && cafeId) {
+      creditsUsed += 1;
+      await adminDb.collection('cafes').doc(cafeId).set({ aiCreditsUsed: creditsUsed }, { merge: true });
+    }
+
+    res.json({
+      source: 'gemini',
+      reply,
+      creditsUsed: isAgency ? null : creditsUsed,
+      creditsLimit: isAgency ? null : CAFE_AI_CREDITS_LIMIT
+    });
+  } catch (err) {
+    res.status(502).json({ error: 'Failed to reach AI service.' });
+  }
+});
+
 const distDir = path.join(__dirname, 'dist');
 app.use(express.static(distDir));
 

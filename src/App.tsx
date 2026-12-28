@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import AiChatWidget from './AiChatWidget';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -3929,6 +3930,13 @@ export default function App() {
         <span>Partner caf&eacute;s &amp; reception workflow synced live.</span>
       </footer>
       </div>
+      <AiChatWidget
+        isAgencyAdmin={isAgencyAdmin}
+        activeCafe={activeCafe}
+        cafes={cafes}
+        customers={customers}
+        getIdToken={async () => (user ? user.getIdToken() : null)}
+      />
     </div>
   );
 }
