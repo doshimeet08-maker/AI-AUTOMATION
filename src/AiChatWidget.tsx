@@ -193,28 +193,33 @@ export default function AiChatWidget({
           </div>
 
           <div className="ai-chat-chips">
-            {isAgencyAdmin && (
-              <button
-                type="button"
-                className="ai-chat-chip"
-                onClick={() => {
-                  const header = 'Name,LoyaltyID,Visits,TotalSpentINR,LastVisit,CafeID';
-                  const rows = customers.map((c) =>
-                    [
-                      `"${String(c.name || '').replace(/"/g, '""')}"`,
-                      `"${String(c.loyaltyId || '').replace(/"/g, '""')}"`,
-                      c.visits ?? 0,
-                      c.totalSpentInr ?? 0,
-                      `"${String(c.lastVisitAt || '').replace(/"/g, '""')}"`,
-                      `"${String(c.cafeId || '').replace(/"/g, '""')}"`,
-                    ].join(',')
-                  );
-                  downloadCsv([header, ...rows].join('\n'), `${(activeCafe?.name || 'customers').replace(/[^a-z0-9]+/gi, '_').toLowerCase()}_customers.csv`);
-                }}
-              >
-                ⬇ Export Customers (.csv)
-              </button>
-            )}
+            <button
+              type="button"
+              className="ai-chat-chip"
+              onClick={() => {
+                const exportList =
+                  !isAgencyAdmin && activeCafe?.id
+                    ? customers.filter((c) => c.cafeId === activeCafe.id)
+                    : customers;
+                const header = 'Name,LoyaltyID,Visits,TotalSpentINR,LastVisit,CafeID';
+                const rows = exportList.map((c) =>
+                  [
+                    `"${String(c.name || '').replace(/"/g, '""')}"`,
+                    `"${String(c.loyaltyId || '').replace(/"/g, '""')}"`,
+                    c.visits ?? 0,
+                    c.totalSpentInr ?? 0,
+                    `"${String(c.lastVisitAt || '').replace(/"/g, '""')}"`,
+                    `"${String(c.cafeId || '').replace(/"/g, '""')}"`,
+                  ].join(',')
+                );
+                downloadCsv(
+                  [header, ...rows].join('\n'),
+                  `${(activeCafe?.name || 'customers').replace(/[^a-z0-9]+/gi, '_').toLowerCase()}_customers.csv`
+                );
+              }}
+            >
+              ⬇ Export Customers (.csv)
+            </button>
             {quickPrompts.map((q) => (
               <button
                 key={q}
