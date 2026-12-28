@@ -201,16 +201,20 @@ export default function AiChatWidget({
                   !isAgencyAdmin && activeCafe?.id
                     ? customers.filter((c) => c.cafeId === activeCafe.id)
                     : customers;
+                const csvText = (val: unknown) => {
+                  const s = String(val || '').trim();
+                  return s ? `"=""${s.replace(/"/g, '""')}"""` : '""';
+                };
                 const header = 'Name,Phone,DOB,LoyaltyID,Visits,TotalSpentINR,LastVisit,CafeID';
                 const rows = exportList.map((c) =>
                   [
                     `"${String(c.name || '').replace(/"/g, '""')}"`,
-                    `"${String(c.phone || '').replace(/"/g, '""')}"`,
-                    `"${String(c.dob || '').replace(/"/g, '""')}"`,
-                    `"${String(c.loyaltyId || '').replace(/"/g, '""')}"`,
+                    csvText(c.phone),
+                    csvText(c.dob),
+                    csvText(c.loyaltyId),
                     c.visits ?? 0,
                     c.totalSpentInr ?? 0,
-                    `"${String(c.lastVisitAt || '').replace(/"/g, '""')}"`,
+                    csvText(String(c.lastVisitAt || '').slice(0, 10)),
                     `"${String(c.cafeId || '').replace(/"/g, '""')}"`,
                   ].join(',')
                 );
