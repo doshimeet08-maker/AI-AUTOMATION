@@ -482,7 +482,7 @@ app.post('/api/ai-chat', async (req, res) => {
     return;
   }
 
-  const isAgency = Boolean(caller.isAgency);
+  const isAgency = Boolean(caller.isAdmin);
   let cafeName = 'your café';
   let creditsUsed = 0;
 
