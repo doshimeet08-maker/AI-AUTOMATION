@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AiChatWidget from './AiChatWidget';
+import CustomerImportPanel from './CustomerImportPanel';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -3242,6 +3243,20 @@ export default function App() {
               + Add Customer
             </button>
           </div>
+
+          <CustomerImportPanel
+            activeCafe={activeCafe}
+            existingCustomers={cafeCustomers}
+            isAgencyAdmin={isAgencyAdmin}
+            onSuccess={(msg) => {
+              setErrorMsg('');
+              setBannerMsg(msg);
+            }}
+            onError={(msg) => {
+              setBannerMsg('');
+              setErrorMsg(msg);
+            }}
+          />
 
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
