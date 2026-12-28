@@ -623,9 +623,19 @@ app.post('/api/ai-chat', async (req, res) => {
 });
 
 const distDir = path.join(__dirname, 'dist');
-app.use(express.static(distDir));
+app.use(
+  express.static(distDir, {
+    index: false,
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      }
+    }
+  })
+);
 
 app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.sendFile(path.join(distDir, 'index.html'));
 });
 
