@@ -79,7 +79,7 @@ export default function AiChatWidget({
         .slice(0, 20)
         .map(
           (c) =>
-            `${c.name} | ${c.phone} | visits:${c.visits} | spend:₹${c.totalSpentInr} | card:${c.loyaltyId}`
+            `${c.name} | visits:${c.visits} | spend:₹${c.totalSpentInr} | card:${c.loyaltyId}`
         )
         .join('\n');
       return `Role: Agency Owner\nCafes (${cafes.length}): ${cafeLines}\nSample Customers (${customers.length} total):\n${custSample}`;
@@ -198,16 +198,14 @@ export default function AiChatWidget({
                 type="button"
                 className="ai-chat-chip"
                 onClick={() => {
-                  const header = 'Name,Phone,LoyaltyID,Visits,TotalSpentINR,LastVisit,DOB,CafeID';
+                  const header = 'Name,LoyaltyID,Visits,TotalSpentINR,LastVisit,CafeID';
                   const rows = customers.map((c) =>
                     [
                       `"${String(c.name || '').replace(/"/g, '""')}"`,
-                      `"${String(c.phone || '').replace(/"/g, '""')}"`,
                       `"${String(c.loyaltyId || '').replace(/"/g, '""')}"`,
                       c.visits ?? 0,
                       c.totalSpentInr ?? 0,
                       `"${String(c.lastVisitAt || '').replace(/"/g, '""')}"`,
-                      `"${String(c.dob || '').replace(/"/g, '""')}"`,
                       `"${String(c.cafeId || '').replace(/"/g, '""')}"`,
                     ].join(',')
                   );
