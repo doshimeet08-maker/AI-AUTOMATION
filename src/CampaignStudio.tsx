@@ -240,13 +240,22 @@ export default function CampaignStudio({
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => {
-              setCampaignTitle('Custom Café Offer');
+              setCampaignTitle('');
+              setAudienceMode('preset');
               setAudience('all');
               setTriggerType('festival');
-              setMessageBody('Hi {FirstName} from {CafeName}! Enjoy a special treat on your next visit. Show Card #{CardID}.');
+              setHeaderImage('');
+              setCustomImageUrl('');
+              setMessageBody('');
               setDiscountInr('0');
-              setValidityNote('Valid this week');
+              setValidityNote('');
               setAiSource(null);
+              setAiHint('');
+              requestAnimationFrame(() => {
+                const el = document.getElementById('campTitle');
+                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                el?.focus();
+              });
             }}
           >
             + Start Blank Custom
