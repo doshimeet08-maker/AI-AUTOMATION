@@ -32,6 +32,48 @@ function downloadCsv(csvText: string, filename = 'sugar_rocktech_export.csv') {
   URL.revokeObjectURL(url);
 }
 
+async function downloadCustomersExcel(exportList: Customer[], cafeName: string) {
+  const XLSX = await import('xlsx');
+  const rows = exportList.map((c) => ({
+    Name: String(c.name || ''),
+    Phone: String(c.phone || ''),
+    DOB: String(c.dob || ''),
+    LoyaltyID: String(c.loyaltyId || ''),
+    Visits: Number(c.visits ?? 0),
+    TotalSpentINR: Number(c.totalSpentInr ?? 0),
+    LastVisit: String(c.lastVisitAt || '').slice(0, 10),
+    CafeID: String(c.cafeId || ''),
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows, {
+    header: ['Name', 'Phone', 'DOB', 'LoyaltyID', 'Visits', 'TotalSpentINR', 'LastVisit', 'CafeID'],
+  });
+  // Force Phone, DOB, LoyaltyID, LastVisit as plain text so Excel/GridCraft never uses 4.5E+09 or ########
+  const textCols = [1, 2, 3, 6];
+  for (let r = 1; r <= rows.length; r++) {
+    for (const c of textCols) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      if (ws[addr]) {
+        ws[addr].t = 's';
+        ws[addr].z = '@';
+      }
+    }
+  }
+  ws['!cols'] = [
+    { wch: 22 }, // Name
+    { wch: 16 }, // Phone
+    { wch: 14 }, // DOB
+    { wch: 12 }, // LoyaltyID
+    { wch: 9 },  // Visits
+    { wch: 15 }, // TotalSpentINR
+    { wch: 14 }, // LastVisit
+    { wch: 22 }, // CafeID
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Customers');
+  const safeName = (cafeName || 'customers').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
+  XLSX.writeFile(wb, `${safeName}_customers.xlsx`);
+}
+
 export default function AiChatWidget({
   isAgencyAdmin,
   activeCafe,
@@ -201,30 +243,10 @@ export default function AiChatWidget({
                   !isAgencyAdmin && activeCafe?.id
                     ? customers.filter((c) => c.cafeId === activeCafe.id)
                     : customers;
-                const csvText = (val: unknown) => {
-                  const s = String(val || '').trim();
-                  return s ? `"=""${s.replace(/"/g, '""')}"""` : '""';
-                };
-                const header = 'Name,Phone,DOB,LoyaltyID,Visits,TotalSpentINR,LastVisit,CafeID';
-                const rows = exportList.map((c) =>
-                  [
-                    `"${String(c.name || '').replace(/"/g, '""')}"`,
-                    csvText(c.phone),
-                    csvText(c.dob),
-                    csvText(c.loyaltyId),
-                    c.visits ?? 0,
-                    c.totalSpentInr ?? 0,
-                    csvText(String(c.lastVisitAt || '').slice(0, 10)),
-                    `"${String(c.cafeId || '').replace(/"/g, '""')}"`,
-                  ].join(',')
-                );
-                downloadCsv(
-                  [header, ...rows].join('\n'),
-                  `${(activeCafe?.name || 'customers').replace(/[^a-z0-9]+/gi, '_').toLowerCase()}_customers.csv`
-                );
+                void downloadCustomersExcel(exportList, activeCafe?.name || 'customers');
               }}
             >
-              ⬇ Export Customers (.csv)
+              ⬇ Export Customers (.xlsx)
             </button>
             {quickPrompts.map((q) => (
               <button
