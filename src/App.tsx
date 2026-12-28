@@ -2397,7 +2397,7 @@ export default function App() {
                           <span className="badge badge-accent">{getSegment(activeCustomer).label}</span>
                         </div>
                         <div className="muted tabular" style={{ fontSize: '0.78rem', marginTop: '3px' }}>
-                          Card ID: <strong style={{ color: 'var(--ink)' }}>#{activeCustomer.loyaltyId}</strong> &bull; {maskPhone(activeCustomer.phone)} &bull; Visits:{' '}
+                          Card ID: <strong style={{ color: 'var(--ink)' }}>#{activeCustomer.loyaltyId}</strong> &bull; {activeCustomer.phone}{activeCustomer.dob ? <> &bull; DOB: {activeCustomer.dob}</> : null} &bull; Visits:{' '}
                           <strong style={{ color: 'var(--ink)' }}>{activeCustomer.visits}</strong>
                         </div>
                       </div>
@@ -3319,7 +3319,9 @@ export default function App() {
                           <tr key={c.id}>
                             <td>
                               <div style={{ fontWeight: 600 }}>{c.name}</div>
-                              <div className="muted tabular" style={{ fontSize: '0.76rem' }}>{maskPhone(c.phone)}</div>
+                              <div className="muted tabular" style={{ fontSize: '0.76rem' }}>
+                                {c.phone}{c.dob ? ` • DOB: ${c.dob}` : ''}
+                              </div>
                             </td>
                             <td className="tabular"><strong>#{c.loyaltyId}</strong></td>
                             <td className="tabular">{c.visits}</td>
