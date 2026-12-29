@@ -914,7 +914,7 @@ export default function App() {
           loyaltyId,
           category: 'Utility',
           triggerType: 'verification',
-          costInr: 0.14,
+          costInr: 0.11,
           body: `Welcome to ${activeCafe.name}! Your Physical Card ID is ${loyaltyId}. Visit #1 (₹${initialBill}) recorded. Next: ${payload.activeOffer}`.slice(0, 500),
           createdAt: nowIso
         });
@@ -1028,7 +1028,7 @@ export default function App() {
         loyaltyId: activeCustomer.loyaltyId,
         category: 'Utility',
         triggerType: 'verification',
-        costInr: 0.14,
+        costInr: 0.11,
         body,
         createdAt: nowIso
       });
@@ -1256,7 +1256,7 @@ export default function App() {
             loyaltyId: c.loyaltyId,
             category: 'Marketing',
             triggerType,
-            costInr: 1.02,
+            costInr: 0.86,
             body,
             createdAt: nowIso
           });
@@ -1272,7 +1272,7 @@ export default function App() {
             triggerType: couponTriggerType,
             offerText: body,
             discountValueInr: parseFlatDiscountInr(body),
-            msgCostInr: 1.02,
+            msgCostInr: 0.86,
             status: 'issued',
             issuedAt: nowIso,
             redeemedAt: '',
@@ -1286,7 +1286,7 @@ export default function App() {
       setBannerMsg(
         `AI queued ${targets.length} "${label}" WhatsApp offer${
           targets.length > 1 ? 's' : ''
-        } & coupon${targets.length > 1 ? 's' : ''} for ${targetCafe.name} (est. ₹${(targets.length * 1.02).toFixed(2)}).`
+        } & coupon${targets.length > 1 ? 's' : ''} for ${targetCafe.name} (est. ₹${(targets.length * 0.86).toFixed(2)}).`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to run AI trigger.');
@@ -1297,7 +1297,7 @@ export default function App() {
 
   const totalVisits = useMemo(() => cafeCustomers.reduce((s, c) => s + c.visits, 0), [cafeCustomers]);
   const totalRevenue = useMemo(() => cafeCustomers.reduce((s, c) => s + c.totalSpentInr, 0), [cafeCustomers]);
-  const totalWaCost = useMemo(() => cafeMessages.reduce((s, m) => s + m.costInr, 0), [cafeMessages]);
+  const totalWaCost = useMemo(() => cafeMessages.reduce((s, m) => s + (m.category === 'Marketing' ? 0.86 : 0.11), 0), [cafeMessages]);
 
   if (!user || showLanding) {
     return (
@@ -1316,7 +1316,7 @@ export default function App() {
   const userInitials = (user?.email || 'AO').slice(0, 2).toUpperCase();
   const activeCafeCount = cafes.filter((c) => c.status === 'active').length;
   const totalNetworkRevenue = customers.reduce((s, c) => s + c.totalSpentInr, 0);
-  const totalNetworkWaCost = messages.reduce((s, m) => s + m.costInr, 0);
+  const totalNetworkWaCost = messages.reduce((s, m) => s + (m.category === 'Marketing' ? 0.86 : 0.11), 0);
   const maxCafeMsgs = Math.max(
     1,
     ...cafes.map((c) => messages.filter((m) => m.cafeId === c.id).length)
@@ -2133,7 +2133,7 @@ export default function App() {
                 <div>
                   {cafes.map((c) => {
                     const cMsgs = messages.filter((m) => m.cafeId === c.id);
-                    const cCost = cMsgs.reduce((s, m) => s + m.costInr, 0);
+                    const cCost = cMsgs.reduce((s, m) => s + (m.category === 'Marketing' ? 0.86 : 0.11), 0);
                     const pct = Math.max(cMsgs.length > 0 ? 8 : 0, Math.round((cMsgs.length / maxCafeMsgs) * 100));
                     return (
                       <div key={c.id} className="activity-row">
@@ -3756,7 +3756,7 @@ export default function App() {
                       <div key={m.id} className="subcard" style={{ padding: '10px 12px', fontSize: '0.8rem' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
                           <strong>{m.customerName} (#{m.loyaltyId})</strong>
-                          <span className="muted tabular">{m.category} &bull; &#8377;{m.costInr.toFixed(2)}</span>
+                          <span className="muted tabular">{m.category} &bull; &#8377;{(m.category === 'Marketing' ? 0.86 : 0.11).toFixed(2)}</span>
                         </div>
                         <div className="muted">{m.body}</div>
                       </div>
@@ -3861,8 +3861,8 @@ export default function App() {
       {user && activeCafe && activeTab === 'payment' && (() => {
         const marketingMsgs = cafeMessages.filter((m) => m.category === 'Marketing');
         const utilityMsgs = cafeMessages.filter((m) => m.category === 'Utility');
-        const marketingCost = marketingMsgs.reduce((s, m) => s + m.costInr, 0);
-        const utilityCost = utilityMsgs.reduce((s, m) => s + m.costInr, 0);
+        const marketingCost = marketingMsgs.length * 0.86;
+        const utilityCost = utilityMsgs.length * 0.11;
         return (
           <>
             <div className="agency-hero">
@@ -3896,12 +3896,12 @@ export default function App() {
               <div className="kpi-card">
                 <div className="kpi-label">Marketing Messages</div>
                 <div className="kpi-value tabular">&#8377;{marketingCost.toFixed(2)}</div>
-                <div className="kpi-sub tabular">{marketingMsgs.length} sent (~&#8377;1.02 each)</div>
+                <div className="kpi-sub tabular">{marketingMsgs.length} sent (~&#8377;0.86 each)</div>
               </div>
               <div className="kpi-card">
                 <div className="kpi-label">Utility Receipts</div>
                 <div className="kpi-value tabular">&#8377;{utilityCost.toFixed(2)}</div>
-                <div className="kpi-sub tabular">{utilityMsgs.length} sent (~&#8377;0.14 each)</div>
+                <div className="kpi-sub tabular">{utilityMsgs.length} sent (~&#8377;0.11 each)</div>
               </div>
               <div className="kpi-card">
                 <div className="kpi-label">Tracked Bill Revenue</div>

@@ -242,7 +242,7 @@ export default function CampaignStudio({
     [greetingText, offerCode, conditionText, sampleCustomer, cafe.name]
   );
 
-  const estCostInr = (targetCustomers.length * 0.88).toFixed(2);
+  const estCostInr = (targetCustomers.length * 0.86).toFixed(2);
 
   useEffect(() => {
     let active = true;

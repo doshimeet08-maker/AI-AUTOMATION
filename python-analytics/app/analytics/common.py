@@ -158,7 +158,7 @@ def build_recommendations(
                 trigger="birthday",
                 title=f"Birthday Cohort Ready ({count})",
                 summary=f"Send group-invite birthday coffee offer to {names}.",
-                estCostInr=round(count * 1.02, 2),
+                estCostInr=round(count * 0.86, 2),
                 sampleCopy=(
                     f"Happy Birthday Week from {cafe_name}! Bring 2 friends & enjoy a FREE signature coffee. "
                     f"Show your Loyalty/Card ID at reception."
@@ -172,7 +172,7 @@ def build_recommendations(
                 trigger="winback",
                 title=f"Win-Back At-Risk Guests ({count})",
                 summary="21+ days since last visit — send ₹100 callback offer before weekend.",
-                estCostInr=round(count * 1.02, 2),
+                estCostInr=round(count * 0.86, 2),
                 sampleCopy=(
                     f"We miss you at {cafe_name}! Drop in before Sunday for flat ₹100 OFF orders above ₹299. "
                     f"Share your Loyalty/Card ID at the counter."
@@ -186,7 +186,7 @@ def build_recommendations(
                 trigger="regular",
                 title=f"Reward Weekly Regulars ({count})",
                 summary="Send margin-friendly size upgrade perk (protects cafe profit margin).",
-                estCostInr=round(count * 1.02, 2),
+                estCostInr=round(count * 0.86, 2),
                 sampleCopy=(
                     f"VIP Regular Perk at {cafe_name}! Enjoy a FREE drink size upgrade or brownie add-on today."
                 ),
