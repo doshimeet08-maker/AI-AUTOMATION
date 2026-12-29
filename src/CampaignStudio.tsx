@@ -1,51 +1,68 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CafeProfile, CampaignMessage, Customer } from './types';
 
 interface CampaignPreset {
   id: string;
   title: string;
+  tagline: string;
   badge: string;
   image: string;
-  audience: 'all' | 'birthday' | 'inactive' | 'regular';
+  audience: 'all' | 'regular' | 'inactive14' | 'inactive30' | 'manual';
   triggerType: CampaignMessage['triggerType'];
-  discountInr: number;
-  validityNote: string;
-  body: string;
+  greeting: string;
+  offerCode: string;
+  condition: string;
+  isCustom?: boolean;
 }
 
-const CAMPAIGN_PRESETS: CampaignPreset[] = [
+const BUILTIN_PRESETS: CampaignPreset[] = [
+  {
+    id: 'summer-time',
+    title: 'Summer Time',
+    tagline: 'Have chill with cold coffee',
+    badge: 'Seasonal',
+    image: '/campaigns/vip_combo.jpg',
+    audience: 'all',
+    triggerType: 'festival',
+    greeting: 'Hi {Name}! Beat the heat at {CafeName} — have chill with cold coffee today.',
+    offerCode: '{Name}-10% off',
+    condition: 'Valid on all iced drinks & cold coffees this week'
+  },
   {
     id: 'birthday-treat',
     title: 'Birthday Treat',
+    tagline: 'Free signature coffee + brownie',
     badge: 'High Redemption',
     image: '/campaigns/birthday_coffee.jpg',
-    audience: 'birthday',
+    audience: 'all',
     triggerType: 'birthday',
-    discountInr: 0,
-    validityNote: 'Valid during birthday week',
-    body: 'Happy Birthday Week from {CafeName}, {FirstName}! Bring 2 friends & enjoy a FREE signature coffee + brownie. Show Card #{CardID} at reception.'
+    greeting: 'Happy Birthday Week from {CafeName}, {Name}! Bring 2 friends for a special treat.',
+    offerCode: 'BDAY-FREE',
+    condition: 'Valid during birthday week. Show Card #{CardID}.'
   },
   {
-    id: 'winback-100',
+    id: 'winback-14',
     title: 'We Miss You (₹100 OFF)',
-    badge: '21d+ Inactive',
+    tagline: 'Bring back inactive guests',
+    badge: '14d+ Inactive',
     image: '/campaigns/winback_offer.jpg',
-    audience: 'inactive',
+    audience: 'inactive14',
     triggerType: 'winback',
-    discountInr: 100,
-    validityNote: 'Valid until Sunday',
-    body: 'We miss you at {CafeName}, {FirstName}! Drop in this weekend for flat ₹100 OFF orders above ₹299. Show Card #{CardID} at the counter.'
+    greeting: 'We miss you at {CafeName}, {Name}! Drop in soon for a flat comeback reward.',
+    offerCode: 'COMEBACK100',
+    condition: 'Flat ₹100 OFF orders above ₹299. Valid until Sunday.'
   },
   {
     id: 'vip-regular',
     title: 'Weekly Regular VIP',
+    tagline: 'Free size upgrade for regulars',
     badge: 'Margin-Safe',
     image: '/campaigns/vip_combo.jpg',
     audience: 'regular',
     triggerType: 'regular',
-    discountInr: 0,
-    validityNote: 'Valid today & tomorrow',
-    body: 'VIP Regular Perk at {CafeName}, {FirstName}! Enjoy a FREE drink size upgrade or butter croissant add-on on your next visit. Card #{CardID}.'
+    greeting: 'Thank you for being a regular at {CafeName}, {Name}! Enjoy a VIP perk on us.',
+    offerCode: 'VIP-UPGRADE',
+    condition: 'Show Card #{CardID} at the counter.'
   }
 ];
 
@@ -55,6 +72,8 @@ interface CampaignStudioProps {
   busy: boolean;
   isCafePaused: boolean;
   aiBusy: boolean;
+  isAgencyAdmin: boolean;
+  getIdToken: () => Promise<string | null>;
   onGenerateAi: (
     triggerType: 'birthday' | 'winback' | 'regular' | 'festival',
     customHint: string
@@ -69,7 +88,7 @@ interface CampaignStudioProps {
   getSegmentKey: (c: Customer) => 'birthday' | 'inactive' | 'regular' | 'new';
 }
 
-type AudienceMode = 'preset' | 'manual' | 'ai' | 'pick';
+type SegmentOption = 'manual' | 'regular' | 'inactive14' | 'inactive30' | 'all';
 
 function daysSinceLastVisit(c: Customer): number {
   const ts = new Date(c.lastVisitAt || c.createdAt).getTime();
@@ -77,33 +96,41 @@ function daysSinceLastVisit(c: Customer): number {
   return Math.max(0, Math.floor((Date.now() - ts) / 86400000));
 }
 
-function parseAiCondition(text: string): {
-  minVisits: number;
-  minSpend: number;
-  minInactiveDays: number;
-  maxVisits: number | null;
-} {
-  const lower = text.toLowerCase();
-  let minVisits = 0;
-  let minSpend = 0;
-  let minInactiveDays = 0;
-  let maxVisits: number | null = null;
+function resizeImageToDataUrl(file: File, maxWidth = 640, quality = 0.72): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not process image'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => reject(new Error('Invalid image file'));
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => reject(new Error('Could not read file'));
+    reader.readAsDataURL(file);
+  });
+}
 
-  const visitMatch = lower.match(/(\d+)\s*\+?\s*(?:v\b|visit|visits)/);
-  if (visitMatch) minVisits = Number(visitMatch[1]) || 0;
-
-  if (lower.includes('new') || lower.includes('first visit') || lower.includes('1 visit')) {
-    minVisits = 1;
-    maxVisits = 1;
-  }
-
-  const spendMatch = lower.match(/(?:₹|rs\.?|inr)?\s*(\d+)\s*\+?\s*(?:spend|spent|bill|₹)/) || lower.match(/₹\s*(\d+)/);
-  if (spendMatch) minSpend = Number(spendMatch[1]) || 0;
-
-  const daysMatch = lower.match(/(\d+)\s*\+?\s*(?:d\b|day|days)/);
-  if (daysMatch) minInactiveDays = Number(daysMatch[1]) || 0;
-
-  return { minVisits, minSpend, minInactiveDays, maxVisits };
+function fillPlaceholders(template: string, c: { name: string; loyaltyId: string }, cafeName: string): string {
+  const firstName = (c.name || 'Guest').split(' ')[0] || 'Guest';
+  return template
+    .replace(/\{Name\}/gi, c.name || 'Guest')
+    .replace(/\{FirstName\}/gi, firstName)
+    .replace(/\{CafeName\}/gi, cafeName)
+    .replace(/\{CardID\}/gi, c.loyaltyId || '0000');
 }
 
 export default function CampaignStudio({
@@ -112,614 +139,782 @@ export default function CampaignStudio({
   busy,
   isCafePaused,
   aiBusy,
+  isAgencyAdmin,
+  getIdToken,
   onGenerateAi,
   onLaunchCampaign,
   getSegmentKey
 }: CampaignStudioProps) {
-  const [campaignTitle, setCampaignTitle] = useState('Weekend Comeback Offer');
-  const [audienceMode, setAudienceMode] = useState<AudienceMode>('preset');
-  const [audience, setAudience] = useState<'all' | 'birthday' | 'inactive' | 'regular'>('inactive');
-  const [minVisits, setMinVisits] = useState('2');
-  const [minSpendInr, setMinSpendInr] = useState('0');
-  const [minInactiveDays, setMinInactiveDays] = useState('0');
-  const [aiConditionText, setAiConditionText] = useState('2+ visits & ₹500+ spend');
-  const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
-  const [customerPickSearch, setCustomerPickSearch] = useState('');
-  const [triggerType, setTriggerType] = useState<CampaignMessage['triggerType']>('winback');
-  const [headerImage, setHeaderImage] = useState<string>('/campaigns/winback_offer.jpg');
-  const [customImageUrl, setCustomImageUrl] = useState('');
-  const [messageBody, setMessageBody] = useState(CAMPAIGN_PRESETS[1].body);
-  const [aiHint, setAiHint] = useState('');
-  const [aiSource, setAiSource] = useState<'gemini' | 'template' | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [discountInr, setDiscountInr] = useState('100');
-  const [validityNote, setValidityNote] = useState('Valid until Sunday');
-  const [sendTiming, setSendTiming] = useState<'now' | 'peak_ist'>('now');
+  // Step 1: Event offer title
+  const [offerTitle, setOfferTitle] = useState('');
+  // Step 2: Image upload / selection
+  const [headerImage, setHeaderImage] = useState('');
+  const [imageUrlInput, setImageUrlInput] = useState('');
+  const [imageError, setImageError] = useState('');
+  // Step 3: Greeting, Offer code, Optional condition
+  const [greetingText, setGreetingText] = useState('Hi {Name}! Special treat waiting for you at {CafeName}.');
+  const [offerCode, setOfferCode] = useState('{Name}-10% off');
+  const [conditionText, setConditionText] = useState('');
+  const [triggerType, setTriggerType] = useState<CampaignMessage['triggerType']>('festival');
+  // Step 4: Segmentation
+  const [segmentOption, setSegmentOption] = useState<SegmentOption>('regular');
+  const [pickedIds, setPickedIds] = useState<Set<string>>(new Set());
+  const [pickSearch, setPickSearch] = useState('');
+  // Presets (built-in + agency-uploaded)
+  const [customPresets, setCustomPresets] = useState<CampaignPreset[]>([]);
+  const [presetMsg, setPresetMsg] = useState('');
+  const [presetError, setPresetError] = useState('');
+  const [showUploadPreset, setShowUploadPreset] = useState(false);
+  const [newPresetTitle, setNewPresetTitle] = useState('');
+  const [newPresetTagline, setNewPresetTagline] = useState('');
+  const [newPresetImage, setNewPresetImage] = useState('');
+  const [newPresetGreeting, setNewPresetGreeting] = useState('');
+  const [newPresetOfferCode, setNewPresetOfferCode] = useState('');
+  const [newPresetCondition, setNewPresetCondition] = useState('');
+  const [savingPreset, setSavingPreset] = useState(false);
 
-  const optedInCustomers = useMemo(
-    () => customers.filter((c) => c.optedInWhatsApp),
-    [customers]
+  const optedIn = useMemo(() => customers.filter((c) => c.optedInWhatsApp), [customers]);
+
+  const regularCustomers = useMemo(
+    () => optedIn.filter((c) => c.visits >= 2 || getSegmentKey(c) === 'regular'),
+    [optedIn, getSegmentKey]
   );
 
-  const matchingGuests = useMemo(() => {
-    if (audienceMode === 'pick') {
-      const idSet = new Set(selectedCustomerIds);
-      return optedInCustomers.filter((c) => idSet.has(c.id));
-    }
-    if (audienceMode === 'preset') {
-      return optedInCustomers.filter((c) => audience === 'all' || getSegmentKey(c) === audience);
-    }
-    if (audienceMode === 'manual') {
-      const reqVisits = Math.max(0, Number(minVisits) || 0);
-      const reqSpend = Math.max(0, Number(minSpendInr) || 0);
-      const reqDays = Math.max(0, Number(minInactiveDays) || 0);
-      return optedInCustomers.filter(
-        (c) =>
-          c.visits >= reqVisits &&
-          c.totalSpentInr >= reqSpend &&
-          daysSinceLastVisit(c) >= reqDays
-      );
-    }
-    const parsed = parseAiCondition(aiConditionText);
-    return optedInCustomers.filter((c) => {
-      const okMinV = c.visits >= parsed.minVisits;
-      const okMaxV = parsed.maxVisits === null || c.visits <= parsed.maxVisits;
-      const okSpend = c.totalSpentInr >= parsed.minSpend;
-      const okDays = daysSinceLastVisit(c) >= parsed.minInactiveDays;
-      return okMinV && okMaxV && okSpend && okDays;
-    });
-  }, [
-    optedInCustomers,
-    audienceMode,
-    selectedCustomerIds,
-    audience,
-    minVisits,
-    minSpendInr,
-    minInactiveDays,
-    aiConditionText,
-    getSegmentKey
-  ]);
+  const inactive14Customers = useMemo(
+    () => optedIn.filter((c) => daysSinceLastVisit(c) >= 14),
+    [optedIn]
+  );
 
-  const sampleGuest = matchingGuests[0] || customers[0] || {
-    id: 'sample',
-    name: 'Ananya Sharma',
-    loyaltyId: '8989',
-    visits: 4
-  };
+  const inactive30Customers = useMemo(
+    () => optedIn.filter((c) => daysSinceLastVisit(c) >= 30),
+    [optedIn]
+  );
 
-  function personalizeText(raw: string, guest: { name: string; loyaltyId: string; visits: number }): string {
-    const first = (guest.name || 'Guest').split(' ')[0];
-    return raw
-      .replace(/\{FirstName\}/g, first)
-      .replace(/\{CafeName\}/g, cafe.name)
-      .replace(/\{CardID\}/g, guest.loyaltyId)
-      .replace(/\{Visits\}/g, String(guest.visits));
+  const filteredPickList = useMemo(() => {
+    const q = pickSearch.trim().toLowerCase();
+    if (!q) return optedIn;
+    return optedIn.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.loyaltyId.toLowerCase().includes(q)
+    );
+  }, [optedIn, pickSearch]);
+
+  const targetCustomers = useMemo(() => {
+    if (segmentOption === 'manual') {
+      return optedIn.filter((c) => pickedIds.has(c.id));
+    }
+    if (segmentOption === 'regular') return regularCustomers;
+    if (segmentOption === 'inactive14') return inactive14Customers;
+    if (segmentOption === 'inactive30') return inactive30Customers;
+    return optedIn;
+  }, [segmentOption, optedIn, pickedIds, regularCustomers, inactive14Customers, inactive30Customers]);
+
+  const effectiveImage = imageUrlInput.trim() || headerImage;
+
+  const sampleCustomer = useMemo(
+    () =>
+      targetCustomers[0] ||
+      optedIn[0] || {
+        name: 'Riya',
+        loyaltyId: '8989'
+      },
+    [targetCustomers, optedIn]
+  );
+
+  function buildFullMessage(c: { name: string; loyaltyId: string }, cafeName: string): string {
+    const parts: string[] = [];
+    if (greetingText.trim()) {
+      parts.push(fillPlaceholders(greetingText.trim(), c, cafeName));
+    }
+    if (offerCode.trim()) {
+      parts.push(`Offer Code: ${fillPlaceholders(offerCode.trim(), c, cafeName)}`);
+    }
+    if (conditionText.trim()) {
+      parts.push(`Note: ${fillPlaceholders(conditionText.trim(), c, cafeName)}`);
+    }
+    return parts.join('\n');
+  }
+
+  const previewText = useMemo(
+    () => buildFullMessage(sampleCustomer, cafe.name),
+    [greetingText, offerCode, conditionText, sampleCustomer, cafe.name]
+  );
+
+  const estCostInr = (targetCustomers.length * 0.88).toFixed(2);
+
+  useEffect(() => {
+    let active = true;
+    async function loadPresets() {
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const res = await fetch('/api/presets', {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (active && Array.isArray(data.presets)) {
+          setCustomPresets(
+            data.presets.map((p: Record<string, unknown>) => ({
+              id: String(p.id || ''),
+              title: String(p.title || 'Preset'),
+              tagline: String(p.tagline || ''),
+              badge: String(p.badge || 'Agency Preset'),
+              image: String(p.image || ''),
+              audience: (['all', 'regular', 'inactive14', 'inactive30', 'manual'].includes(String(p.audience))
+                ? String(p.audience)
+                : 'all') as CampaignPreset['audience'],
+              triggerType: (['birthday', 'winback', 'regular', 'festival'].includes(String(p.triggerType))
+                ? String(p.triggerType)
+                : 'festival') as CampaignMessage['triggerType'],
+              greeting: String(p.greeting || ''),
+              offerCode: String(p.offerCode || ''),
+              condition: String(p.condition || ''),
+              isCustom: true
+            }))
+          );
+        }
+      } catch {
+        // Non-blocking: built-in presets still show
+      }
+    }
+    void loadPresets();
+    return () => {
+      active = false;
+    };
+  }, [getIdToken]);
+
+  async function handleCampaignImageUpload(file: File | null) {
+    if (!file) return;
+    setImageError('');
+    try {
+      const dataUrl = await resizeImageToDataUrl(file);
+      setHeaderImage(dataUrl);
+      setImageUrlInput('');
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Failed to load image.');
+    }
+  }
+
+  async function handlePresetImageUpload(file: File | null) {
+    if (!file) return;
+    setPresetError('');
+    try {
+      const dataUrl = await resizeImageToDataUrl(file);
+      setNewPresetImage(dataUrl);
+    } catch (err) {
+      setPresetError(err instanceof Error ? err.message : 'Failed to load preset image.');
+    }
   }
 
   function applyPreset(preset: CampaignPreset) {
-    setCampaignTitle(preset.title);
-    setAudience(preset.audience);
-    setTriggerType(preset.triggerType);
+    setOfferTitle(preset.title);
     setHeaderImage(preset.image);
-    setCustomImageUrl('');
-    setMessageBody(preset.body);
-    setDiscountInr(String(preset.discountInr));
-    setValidityNote(preset.validityNote);
-    setAiSource(null);
+    setImageUrlInput('');
+    setGreetingText(preset.greeting);
+    setOfferCode(preset.offerCode);
+    setConditionText(preset.condition);
+    setTriggerType(preset.triggerType);
+    setSegmentOption(preset.audience);
+    requestAnimationFrame(() => {
+      const el = document.getElementById('step1OfferTitle');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el?.focus();
+    });
   }
 
-  function insertToken(token: string) {
-    setMessageBody((prev) => (prev ? `${prev} ${token}` : token));
-  }
-
-  async function handleAiClick() {
-    const trig = triggerType === 'verification' ? 'regular' : triggerType;
-    const res = await onGenerateAi(trig, aiHint);
-    if (res) {
-      setMessageBody(res.message);
-      setAiSource(res.source);
+  async function handleAiDraft() {
+    const res = await onGenerateAi(
+      triggerType === 'verification' ? 'regular' : triggerType,
+      offerTitle || conditionText || ''
+    );
+    if (res?.message) {
+      setGreetingText(res.message);
     }
   }
 
-  const previewText = personalizeText(messageBody, sampleGuest);
-  const effectiveImage = customImageUrl.trim() || headerImage;
-  const estCost = (matchingGuests.length * 1.02).toFixed(2);
+  async function handleSavePreset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isAgencyAdmin) return;
+    setPresetError('');
+    setPresetMsg('');
+    if (!newPresetTitle.trim()) {
+      setPresetError('Preset title is required.');
+      return;
+    }
+    setSavingPreset(true);
+    try {
+      const token = await getIdToken();
+      const res = await fetch('/api/presets', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          title: newPresetTitle.trim(),
+          tagline: newPresetTagline.trim(),
+          badge: 'Agency Preset',
+          image: newPresetImage || '/campaigns/vip_combo.jpg',
+          greeting: newPresetGreeting.trim() || `Hi {Name}! Check out our ${newPresetTitle.trim()} offer at {CafeName}.`,
+          offerCode: newPresetOfferCode.trim(),
+          condition: newPresetCondition.trim(),
+          triggerType: 'festival',
+          audience: 'all'
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPresetError(data.error || 'Failed to upload preset.');
+        return;
+      }
+      if (data.preset) {
+        setCustomPresets((prev) => [{ ...data.preset, isCustom: true }, ...prev]);
+      }
+      setNewPresetTitle('');
+      setNewPresetTagline('');
+      setNewPresetImage('');
+      setNewPresetGreeting('');
+      setNewPresetOfferCode('');
+      setNewPresetCondition('');
+      setShowUploadPreset(false);
+      setPresetMsg('Preset uploaded and now visible to all cafés.');
+    } catch {
+      setPresetError('Network error while uploading preset.');
+    } finally {
+      setSavingPreset(false);
+    }
+  }
+
+  async function handleDeletePreset(id: string) {
+    if (!isAgencyAdmin) return;
+    setPresetError('');
+    setPresetMsg('');
+    try {
+      const token = await getIdToken();
+      const res = await fetch(`/api/presets/${id}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setPresetError(data.error || 'Failed to delete preset.');
+        return;
+      }
+      setCustomPresets((prev) => prev.filter((p) => p.id !== id));
+      setPresetMsg('Preset deleted.');
+    } catch {
+      setPresetError('Network error while deleting preset.');
+    }
+  }
+
+  async function handleSend() {
+    if (targetCustomers.length === 0 || isCafePaused || busy) return;
+    const legacySeg: 'all' | 'birthday' | 'inactive' | 'regular' =
+      segmentOption === 'regular'
+        ? 'regular'
+        : segmentOption === 'inactive14' || segmentOption === 'inactive30'
+          ? 'inactive'
+          : 'all';
+    await onLaunchCampaign(
+      legacySeg,
+      triggerType,
+      offerTitle.trim() || 'Café Offer',
+      (c, cn) => buildFullMessage(c, cn),
+      targetCustomers
+    );
+  }
+
+  const allPresets = [...customPresets, ...BUILTIN_PRESETS];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {/* Visual Preset Strip */}
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+      {/* ==================== STEP 1 TO 5: MANUAL CAMPAIGN MAKING ==================== */}
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.05rem' }}>1. Pick a Visual Preset (or Create Custom Below)</h2>
-            <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
-              Click any ready-made café campaign card to load its photo, audience, and message in one click.
+            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>Following Steps for Making Campaign</h2>
+            <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
+              Complete steps 1 to 5 to send a WhatsApp offer to your customers — or pick a Preset below.
             </p>
           </div>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => {
-              setCampaignTitle('');
-              setAudienceMode('preset');
-              setAudience('all');
-              setTriggerType('festival');
+              setOfferTitle('');
               setHeaderImage('');
-              setCustomImageUrl('');
-              setMessageBody('');
-              setDiscountInr('0');
-              setValidityNote('');
-              setAiSource(null);
-              setAiHint('');
-              requestAnimationFrame(() => {
-                const el = document.getElementById('campTitle');
-                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                el?.focus();
-              });
+              setImageUrlInput('');
+              setGreetingText('');
+              setOfferCode('');
+              setConditionText('');
+              setSegmentOption('manual');
+              setPickedIds(new Set());
+              document.getElementById('step1OfferTitle')?.focus();
             }}
           >
-            + Start Blank Custom
+            Reset Form
           </button>
         </div>
 
-        <div className="preset-grid">
-          {CAMPAIGN_PRESETS.map((p) => {
-            const isSelected = campaignTitle === p.title && headerImage === p.image;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className={`preset-card ${isSelected ? 'selected' : ''}`}
-                onClick={() => applyPreset(p)}
-              >
-                <div className="preset-img-wrap">
-                  <img src={p.image} alt={p.title} loading="lazy" />
-                  <span className="preset-badge">{p.badge}</span>
-                </div>
-                <div className="preset-body">
-                  <strong>{p.title}</strong>
-                  <span className="muted">{p.validityNote}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+        {/* 1. Event Offer Title */}
+        <section className="cs-step-block">
+          <label className="field-label" htmlFor="step1OfferTitle" style={{ fontSize: '0.92rem', fontWeight: 700 }}>
+            1. Event Offer Title
+          </label>
+          <input
+            id="step1OfferTitle"
+            type="text"
+            placeholder="e.g. Summer Cold Coffee Offer"
+            value={offerTitle}
+            onChange={(e) => setOfferTitle(e.target.value)}
+            style={{ width: '100%' }}
+          />
+        </section>
 
-      {/* Personalized Campaign Builder + Live WhatsApp Preview */}
-      <div className="grid-2">
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.05rem' }}>2. Personalize Campaign</h2>
-              <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.79rem' }}>
-                Customize audience, image, and personal guest tags.
-              </p>
-            </div>
-            {aiSource && (
-              <span className={`badge ${aiSource === 'gemini' ? 'badge-success' : 'badge-neutral'}`}>
-                {aiSource === 'gemini' ? 'Gemini AI' : 'Smart Template'}
-              </span>
-            )}
+        {/* 2. Image Upload (Selection of Image) */}
+        <section className="cs-step-block">
+          <div style={{ fontSize: '0.92rem', fontWeight: 700, marginBottom: '6px' }}>
+            2. Image Upload (Selection of Image)
           </div>
-
-          <div>
-            <label className="field-label" htmlFor="campTitle">Campaign name</label>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+            <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
+              Upload Image
+              <input
+                type="file"
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={(e) => void handleCampaignImageUpload(e.target.files?.[0] || null)}
+              />
+            </label>
             <input
-              id="campTitle"
-              type="text"
-              maxLength={80}
-              value={campaignTitle}
-              onChange={(e) => setCampaignTitle(e.target.value)}
+              type="url"
+              placeholder="Or paste image URL (https://...)"
+              value={imageUrlInput}
+              onChange={(e) => setImageUrlInput(e.target.value)}
+              style={{ flex: '1 1 220px' }}
             />
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <label className="field-label" style={{ margin: 0 }}>Target audience</label>
-              <div className="segmented" role="group" aria-label="Target audience mode">
-                <button
-                  type="button"
-                  className={audienceMode === 'preset' ? 'active' : ''}
-                  onClick={() => setAudienceMode('preset')}
-                >
-                  Quick
-                </button>
-                <button
-                  type="button"
-                  className={audienceMode === 'manual' ? 'active' : ''}
-                  onClick={() => setAudienceMode('manual')}
-                >
-                  Manual (2+v)
-                </button>
-                <button
-                  type="button"
-                  className={audienceMode === 'ai' ? 'active' : ''}
-                  onClick={() => setAudienceMode('ai')}
-                >
-                  AI Condition
-                </button>
-                <button
-                  type="button"
-                  className={audienceMode === 'pick' ? 'active' : ''}
-                  onClick={() => setAudienceMode('pick')}
-                >
-                  Pick Customers
-                </button>
-              </div>
-            </div>
-
-            {audienceMode === 'preset' && (
-              <select
-                id="campAudience"
-                aria-label="Target audience"
-                value={audience}
-                onChange={(e) => {
-                  const val = e.target.value as 'all' | 'birthday' | 'inactive' | 'regular';
-                  setAudience(val);
-                  if (val === 'birthday') setTriggerType('birthday');
-                  else if (val === 'inactive') setTriggerType('winback');
-                  else if (val === 'regular') setTriggerType('regular');
-                  else setTriggerType('festival');
+            {effectiveImage && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setHeaderImage('');
+                  setImageUrlInput('');
                 }}
               >
-                <option value="all">All Opted-In Guests</option>
-                <option value="regular">Weekly Regulars (3+ visits)</option>
-                <option value="birthday">Birthday Week</option>
-                <option value="inactive">At-Risk / Inactive (21d+)</option>
-              </select>
+                Remove Image
+              </button>
             )}
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
+            {[
+              { label: 'Cold Coffee / VIP', src: '/campaigns/vip_combo.jpg' },
+              { label: 'Birthday', src: '/campaigns/birthday_coffee.jpg' },
+              { label: 'Comeback', src: '/campaigns/winback_offer.jpg' }
+            ].map((img) => (
+              <button
+                key={img.src}
+                type="button"
+                className={`btn btn-sm ${effectiveImage === img.src ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  setHeaderImage(img.src);
+                  setImageUrlInput('');
+                }}
+              >
+                {img.label}
+              </button>
+            ))}
+          </div>
+          {imageError && <div style={{ color: '#f87171', fontSize: '0.78rem', marginTop: '4px' }}>{imageError}</div>}
+          {effectiveImage && (
+            <img
+              src={effectiveImage}
+              alt="Selected campaign visual"
+              style={{ marginTop: '10px', maxWidth: '220px', maxHeight: '140px', borderRadius: '10px', objectFit: 'cover', border: '1px solid rgba(167,243,208,0.2)' }}
+            />
+          )}
+        </section>
 
-            {audienceMode === 'manual' && (
-              <div className="field-group cols-3">
-                <div>
-                  <label className="field-label" htmlFor="condMinVisits">Min visits (e.g. 2+v)</label>
-                  <input
-                    id="condMinVisits"
-                    type="number"
-                    min={0}
-                    max={1000}
-                    value={minVisits}
-                    onChange={(e) => setMinVisits(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="condMinSpend">Min spend (&#8377;)</label>
-                  <input
-                    id="condMinSpend"
-                    type="number"
-                    min={0}
-                    step={50}
-                    value={minSpendInr}
-                    onChange={(e) => setMinSpendInr(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="condInactiveDays">Inactive days+</label>
-                  <input
-                    id="condInactiveDays"
-                    type="number"
-                    min={0}
-                    max={365}
-                    value={minInactiveDays}
-                    onChange={(e) => setMinInactiveDays(e.target.value)}
-                  />
-                </div>
-              </div>
-            )}
+        {/* 3. Greeting, Offer Code, Condition (optional) */}
+        <section className="cs-step-block" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <div style={{ fontSize: '0.92rem', fontWeight: 700 }}>
+              3. Message Details
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={aiBusy}
+              onClick={() => void handleAiDraft()}
+            >
+              {aiBusy ? 'Drafting...' : '✨ Help Write Greeting (AI)'}
+            </button>
+          </div>
 
-            {audienceMode === 'ai' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.82rem' }}>
+            <span>Text for greeting (use <code>{'{Name}'}</code> for customer name, <code>{'{CafeName}'}</code> for café)</span>
+            <textarea
+              rows={2}
+              placeholder="e.g. Hi {Name}, have chill with cold coffee at {CafeName}!"
+              value={greetingText}
+              onChange={(e) => setGreetingText(e.target.value)}
+            />
+          </label>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.82rem' }}>
+              <span>Offer code (e.g. 10% off or <code>{'{Name}-10% off'}</code>)</span>
+              <input
+                type="text"
+                placeholder="e.g. {Name}-10% off"
+                value={offerCode}
+                onChange={(e) => setOfferCode(e.target.value)}
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.82rem' }}>
+              <span>Condition (optional)</span>
+              <input
+                type="text"
+                placeholder="e.g. Valid on orders above ₹299"
+                value={conditionText}
+                onChange={(e) => setConditionText(e.target.value)}
+              />
+            </label>
+          </div>
+        </section>
+
+        {/* 4. Segmentation of Customer (with counts) */}
+        <section className="cs-step-block" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ fontSize: '0.92rem', fontWeight: 700 }}>
+            4. Segmentation of Customer <span className="muted" style={{ fontWeight: 400, fontSize: '0.8rem' }}>(count = number of opted-in customers)</span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' }}>
+            {[
+              { id: 'manual' as SegmentOption, label: 'Manually', count: pickedIds.size },
+              { id: 'regular' as SegmentOption, label: 'Regular customer', count: regularCustomers.length },
+              { id: 'inactive14' as SegmentOption, label: '14 Days inactive', count: inactive14Customers.length },
+              { id: 'inactive30' as SegmentOption, label: '30 Days inactive', count: inactive30Customers.length },
+              { id: 'all' as SegmentOption, label: 'All opted-in', count: optedIn.length }
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`btn btn-sm ${segmentOption === opt.id ? 'btn-primary' : 'btn-secondary'}`}
+                style={{ justifyContent: 'space-between', display: 'flex', padding: '10px 12px' }}
+                onClick={() => setSegmentOption(opt.id)}
+              >
+                <span>{opt.label}</span>
+                <span className="tabular" style={{ fontWeight: 700 }}>({opt.count})</span>
+              </button>
+            ))}
+          </div>
+
+          {segmentOption === 'manual' && (
+            <div style={{ border: '1px solid rgba(167,243,208,0.18)', borderRadius: '10px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
                 <input
                   type="text"
-                  aria-label="AI personalized condition"
-                  placeholder="e.g. 2+ visits & ₹500+ spend, or 3+v 14+ days inactive"
-                  value={aiConditionText}
-                  onChange={(e) => setAiConditionText(e.target.value)}
+                  placeholder="Search name, phone or card ID"
+                  value={pickSearch}
+                  onChange={(e) => setPickSearch(e.target.value)}
+                  style={{ flex: '1 1 200px' }}
                 />
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                  {[
-                    '2+ visits & ₹500+ spend',
-                    '3+v & 14+ days inactive',
-                    'New 1 visit guests',
-                    '₹1500+ spend VIPs'
-                  ].map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      className="qa-chip"
-                      onClick={() => setAiConditionText(chip)}
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {audienceMode === 'pick' && (
-              <div className="subcard" style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px' }}>
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                  <input
-                    type="text"
-                    aria-label="Search opted-in customers"
-                    placeholder="Search name, card ID, or phone"
-                    value={customerPickSearch}
-                    onChange={(e) => setCustomerPickSearch(e.target.value)}
-                    style={{ flex: '1 1 160px', padding: '6px 10px', fontSize: '0.78rem' }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setSelectedCustomerIds(optedInCustomers.map((c) => c.id))}
-                  >
-                    Select All ({optedInCustomers.length})
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setSelectedCustomerIds([])}
-                  >
-                    Clear
-                  </button>
-                </div>
-
-                {optedInCustomers.length === 0 ? (
-                  <div className="muted" style={{ fontSize: '0.78rem', padding: '8px 0' }}>
-                    No opted-in customers available yet.
-                  </div>
-                ) : (
-                  <div style={{ maxHeight: '170px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {optedInCustomers
-                      .filter((c) => {
-                        const q = customerPickSearch.trim().toLowerCase();
-                        if (!q) return true;
-                        return (
-                          c.name.toLowerCase().includes(q) ||
-                          c.loyaltyId.toLowerCase().includes(q) ||
-                          c.phone.toLowerCase().includes(q)
-                        );
-                      })
-                      .map((c) => {
-                        const checked = selectedCustomerIds.includes(c.id);
-                        return (
-                          <label
-                            key={c.id}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              gap: '8px',
-                              padding: '6px 8px',
-                              borderRadius: '8px',
-                              background: checked ? 'rgba(167, 243, 208, 0.1)' : 'transparent',
-                              cursor: 'pointer',
-                              fontSize: '0.8rem'
-                            }}
-                          >
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  setSelectedCustomerIds((prev) =>
-                                    e.target.checked
-                                      ? [...prev, c.id]
-                                      : prev.filter((id) => id !== c.id)
-                                  );
-                                }}
-                                style={{ accentColor: 'var(--accent)', width: '15px', height: '15px' }}
-                              />
-                              <strong>{c.name}</strong>
-                              <span className="muted tabular">#{c.loyaltyId}</span>
-                            </span>
-                            <span className="muted tabular" style={{ fontSize: '0.74rem' }}>
-                              {c.visits}v &bull; &#8377;{c.totalSpentInr.toLocaleString('en-IN')}
-                            </span>
-                          </label>
-                        );
-                      })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div>
-            <label className="field-label">Header image (for visual WhatsApp card)</label>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-              {CAMPAIGN_PRESETS.map((p) => (
                 <button
-                  key={p.id}
                   type="button"
-                  className={`btn btn-sm ${headerImage === p.image && !customImageUrl ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => {
-                    setHeaderImage(p.image);
-                    setCustomImageUrl('');
-                  }}
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setPickedIds(new Set(filteredPickList.map((c) => c.id)))}
                 >
-                  {p.title.split(' ')[0]} Photo
+                  Select All
                 </button>
-              ))}
-              <input
-                type="url"
-                aria-label="Custom header image URL"
-                placeholder="Or paste custom image URL (https://...)"
-                value={customImageUrl}
-                onChange={(e) => setCustomImageUrl(e.target.value)}
-                style={{ flex: '1 1 180px', padding: '6px 10px', fontSize: '0.78rem' }}
-              />
-            </div>
-          </div>
-
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '6px' }}>
-              <label className="field-label" htmlFor="campMessageBody" style={{ margin: 0 }}>
-                Personalized message
-              </label>
-              <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                <button type="button" className="qa-chip" onClick={() => insertToken('{FirstName}')}>+ First Name</button>
-                <button type="button" className="qa-chip" onClick={() => insertToken('{CardID}')}>+ Card ID</button>
-                <button type="button" className="qa-chip" onClick={() => insertToken('{CafeName}')}>+ Café Name</button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setPickedIds(new Set())}
+                >
+                  Clear
+                </button>
               </div>
-            </div>
-            <textarea
-              id="campMessageBody"
-              rows={4}
-              maxLength={460}
-              value={messageBody}
-              onChange={(e) => setMessageBody(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '10px 12px',
-                borderRadius: '10px',
-                border: '1px solid var(--border-strong)',
-                background: 'var(--bg)',
-                color: 'var(--ink)',
-                fontFamily: 'inherit',
-                fontSize: '0.85rem'
-              }}
-            />
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <input
-              type="text"
-              aria-label="AI offer hint"
-              placeholder="AI hint (e.g. 20% off cold brew)"
-              value={aiHint}
-              onChange={(e) => setAiHint(e.target.value)}
-              style={{ flex: '1 1 180px', padding: '7px 10px', fontSize: '0.8rem' }}
-            />
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={handleAiClick}
-              disabled={aiBusy || isCafePaused}
-            >
-              {aiBusy ? 'Writing...' : '✨ Write with AI'}
-            </button>
-          </div>
-
-          {/* Advanced Campaign Options */}
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowAdvanced((v) => !v)}
-            >
-              {showAdvanced ? 'Hide Advanced Options ▲' : 'Advanced Campaign Options ▼'}
-            </button>
-
-            {showAdvanced && (
-              <div className="field-group cols-3" style={{ marginTop: '10px' }}>
-                <div>
-                  <label className="field-label" htmlFor="advDiscount">Flat discount (₹)</label>
-                  <input
-                    id="advDiscount"
-                    type="number"
-                    min={0}
-                    max={5000}
-                    value={discountInr}
-                    onChange={(e) => setDiscountInr(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="advValidity">Validity note</label>
-                  <input
-                    id="advValidity"
-                    type="text"
-                    maxLength={60}
-                    value={validityNote}
-                    onChange={(e) => setValidityNote(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" htmlFor="advTiming">Send timing</label>
-                  <select
-                    id="advTiming"
-                    value={sendTiming}
-                    onChange={(e) => setSendTiming(e.target.value as 'now' | 'peak_ist')}
-                  >
-                    <option value="now">Send Immediately</option>
-                    <option value="peak_ist">Best Peak Hour (IST)</option>
-                  </select>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Live WhatsApp Phone Preview + Launch */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h2 style={{ margin: 0, fontSize: '1.05rem' }}>3. Live WhatsApp Preview</h2>
-              <span className="badge badge-success tabular">
-                {matchingGuests.length} opted-in guest{matchingGuests.length === 1 ? '' : 's'}
-              </span>
-            </div>
-
-            <div className="wa-preview-phone">
-              <div className="wa-preview-header">
-                <span className="lp-logo-badge" style={{ width: '24px', height: '24px', fontSize: '0.72rem' }}>
-                  {cafe.name.slice(0, 1).toUpperCase()}
-                </span>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: '0.82rem' }}>{cafe.name}</div>
-                  <div style={{ fontSize: '0.68rem', color: 'var(--ink-muted)' }}>
-                    Preview for {sampleGuest.name} (#{sampleGuest.loyaltyId})
-                  </div>
-                </div>
-              </div>
-
-              <div className="wa-preview-bubble">
-                {effectiveImage && (
-                  <img
-                    src={effectiveImage}
-                    alt="Campaign header"
-                    className="wa-preview-img"
-                  />
+              <div style={{ maxHeight: '200px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                {filteredPickList.length === 0 ? (
+                  <div className="muted" style={{ fontSize: '0.8rem', padding: '8px' }}>No opted-in customers found.</div>
+                ) : (
+                  filteredPickList.map((c) => {
+                    const checked = pickedIds.has(c.id);
+                    return (
+                      <label
+                        key={c.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '6px 8px',
+                          borderRadius: '6px',
+                          background: checked ? 'rgba(16,185,129,0.15)' : 'transparent',
+                          cursor: 'pointer',
+                          fontSize: '0.82rem'
+                        }}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              setPickedIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(c.id)) next.delete(c.id);
+                                else next.add(c.id);
+                                return next;
+                              });
+                            }}
+                          />
+                          <strong>{c.name}</strong>
+                          <span className="muted tabular">{c.phone}</span>
+                        </span>
+                        <span className="muted tabular">#{c.loyaltyId} &bull; {c.visits} visits</span>
+                      </label>
+                    );
+                  })
                 )}
-                <div style={{ fontSize: '0.84rem', lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
-                  {previewText || 'Your personalized WhatsApp message will appear here...'}
-                </div>
-                <div className="wa-preview-meta">
-                  <span>{validityNote || 'Limited time offer'}</span>
-                  <span>{sendTiming === 'peak_ist' ? 'Scheduled IST' : 'Now'}</span>
-                </div>
               </div>
             </div>
-          </div>
+          )}
+        </section>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <div className="subcard" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}>
-              <span>Estimated Meta WhatsApp cost</span>
-              <strong className="tabular">
-                &#8377;{estCost} ({matchingGuests.length} &times; &#8377;1.02)
-              </strong>
+        {/* 5. Send Message to Customer (with live WhatsApp preview) */}
+        <section
+          className="cs-step-block"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+            gap: '16px',
+            alignItems: 'start',
+            borderTop: '1px solid rgba(167,243,208,0.16)',
+            paddingTop: '14px'
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ fontSize: '0.92rem', fontWeight: 700 }}>
+              5. Send Message to Customer
+            </div>
+            <div style={{ fontSize: '0.84rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <div><strong>Campaign:</strong> {offerTitle.trim() || 'Untitled Campaign'}</div>
+              <div><strong>Recipients:</strong> <span className="tabular">{targetCustomers.length}</span> opted-in customer{targetCustomers.length === 1 ? '' : 's'}</div>
+              <div><strong>Est. Meta WhatsApp cost:</strong> <span className="tabular">₹{estCostInr}</span></div>
             </div>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy || isCafePaused || matchingGuests.length === 0 || !messageBody.trim()}
-              onClick={() =>
-                onLaunchCampaign(
-                  audience,
-                  triggerType,
-                  campaignTitle || 'Custom Campaign',
-                  (c) => personalizeText(messageBody, c),
-                  audienceMode === 'preset' ? undefined : matchingGuests
-                )
-              }
+              disabled={busy || isCafePaused || targetCustomers.length === 0}
+              onClick={() => void handleSend()}
+              style={{ alignSelf: 'flex-start' }}
             >
-              {busy
-                ? 'Launching...'
-                : matchingGuests.length === 0
-                ? 'No opted-in guests match this audience'
-                : `Launch Campaign to ${matchingGuests.length} Guest${matchingGuests.length === 1 ? '' : 's'}`}
+              {busy ? 'Sending...' : `5. Send Message to ${targetCustomers.length} Customer${targetCustomers.length === 1 ? '' : 's'}`}
             </button>
+            <div className="muted" style={{ fontSize: '0.75rem' }}>
+              — Completion of manual campaign making —
+            </div>
           </div>
+
+          <div
+            style={{
+              background: '#0b141a',
+              borderRadius: '14px',
+              padding: '12px',
+              border: '1px solid rgba(167,243,208,0.18)',
+              maxWidth: '340px'
+            }}
+          >
+            <div style={{ fontSize: '0.72rem', color: '#a7f3d0', marginBottom: '8px', fontWeight: 600 }}>
+              Live WhatsApp Preview ({sampleCustomer.name})
+            </div>
+            <div style={{ background: '#005c4b', color: '#e9edef', borderRadius: '10px', overflow: 'hidden', fontSize: '0.82rem' }}>
+              {effectiveImage && (
+                <img
+                  src={effectiveImage}
+                  alt="Preview"
+                  style={{ width: '100%', maxHeight: '140px', objectFit: 'cover', display: 'block' }}
+                />
+              )}
+              <div style={{ padding: '9px 11px', whiteSpace: 'pre-wrap', lineHeight: 1.4 }}>
+                {previewText || 'Your campaign message will appear here...'}
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* ==================== PRESETS SECTION (BELOW 1-5) ==================== */}
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>Presets</h2>
+            <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
+              Tap any preset card to fill steps 1–3 automatically.
+            </p>
+          </div>
+          {isAgencyAdmin && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setShowUploadPreset((v) => !v)}
+            >
+              {showUploadPreset ? 'Close Upload' : '+ Upload New Preset'}
+            </button>
+          )}
+        </div>
+
+        {!isAgencyAdmin && (
+          <div className="muted" style={{ fontSize: '0.76rem' }}>
+            New presets can only be uploaded by the agency owner or manager.
+          </div>
+        )}
+
+        {presetError && <div style={{ color: '#f87171', fontSize: '0.82rem' }}>{presetError}</div>}
+        {presetMsg && <div style={{ color: '#6ee7b7', fontSize: '0.82rem' }}>{presetMsg}</div>}
+
+        {/* Agency Owner / Manager Upload Form */}
+        {isAgencyAdmin && showUploadPreset && (
+          <form
+            onSubmit={handleSavePreset}
+            style={{
+              border: '1px solid rgba(16,185,129,0.35)',
+              borderRadius: '12px',
+              padding: '14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+              background: 'rgba(16,185,129,0.06)'
+            }}
+          >
+            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>Upload New Agency Preset (Agency Owner / Manager Only)</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.8rem' }}>
+                Preset Title *
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Summer Time"
+                  value={newPresetTitle}
+                  onChange={(e) => setNewPresetTitle(e.target.value)}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.8rem' }}>
+                Short Caption
+                <input
+                  type="text"
+                  placeholder="e.g. Have chill with cold coffee"
+                  value={newPresetTagline}
+                  onChange={(e) => setNewPresetTagline(e.target.value)}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.8rem' }}>
+                Offer Code
+                <input
+                  type="text"
+                  placeholder="e.g. {Name}-10% off"
+                  value={newPresetOfferCode}
+                  onChange={(e) => setNewPresetOfferCode(e.target.value)}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.8rem' }}>
+                Optional Condition
+                <input
+                  type="text"
+                  placeholder="e.g. Valid on cold coffees"
+                  value={newPresetCondition}
+                  onChange={(e) => setNewPresetCondition(e.target.value)}
+                />
+              </label>
+            </div>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.8rem' }}>
+              Greeting Text
+              <textarea
+                rows={2}
+                placeholder="e.g. Hi {Name}! Have chill with cold coffee at {CafeName}."
+                value={newPresetGreeting}
+                onChange={(e) => setNewPresetGreeting(e.target.value)}
+              />
+            </label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+              <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
+                Upload Preset Image
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => void handlePresetImageUpload(e.target.files?.[0] || null)}
+                />
+              </label>
+              {newPresetImage && (
+                <img
+                  src={newPresetImage}
+                  alt="New preset preview"
+                  style={{ width: '64px', height: '48px', borderRadius: '6px', objectFit: 'cover' }}
+                />
+              )}
+              <button type="submit" className="btn btn-primary btn-sm" disabled={savingPreset} style={{ marginLeft: 'auto' }}>
+                {savingPreset ? 'Uploading...' : 'Save Preset'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Preset Cards Grid */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '12px' }}>
+          {allPresets.map((preset) => (
+            <div
+              key={preset.id}
+              style={{
+                border: '1px solid rgba(167,243,208,0.18)',
+                borderRadius: '12px',
+                overflow: 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                background: 'rgba(255,255,255,0.02)'
+              }}
+            >
+              {preset.image && (
+                <img
+                  src={preset.image}
+                  alt={preset.title}
+                  style={{ width: '100%', height: '120px', objectFit: 'cover' }}
+                />
+              )}
+              <div style={{ padding: '10px', display: 'flex', flexDirection: 'column', gap: '4px', flex: 1 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <strong style={{ fontSize: '0.9rem' }}>{preset.title}</strong>
+                  <span className="badge badge-accent" style={{ fontSize: '0.66rem' }}>{preset.badge}</span>
+                </div>
+                <div className="muted" style={{ fontSize: '0.78rem', flex: 1 }}>
+                  {preset.tagline || preset.offerCode}
+                </div>
+                <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    Use Preset
+                  </button>
+                  {isAgencyAdmin && preset.isCustom && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void handleDeletePreset(preset.id)}
+                      title="Delete preset"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
     </div>

@@ -3437,6 +3437,8 @@ export default function App() {
             busy={busy}
             isCafePaused={isCafePaused}
             aiBusy={aiBusy}
+            isAgencyAdmin={isAgencyAdmin}
+            getIdToken={async () => (user ? user.getIdToken() : null)}
             getSegmentKey={(c) => getSegment(c).key}
             onGenerateAi={async (trig, hint) => {
               const u = await ensureSignedIn();

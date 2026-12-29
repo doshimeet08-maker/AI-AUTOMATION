@@ -622,6 +622,112 @@ app.post('/api/ai-chat', async (req, res) => {
   }
 });
 
+app.get('/api/presets', async (req, res) => {
+  const { error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  try {
+    const snap = await adminDb.collection('campaign_presets').get();
+    const presets = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    res.json({ presets });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load campaign presets.' });
+  }
+});
+
+app.post('/api/presets', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  if (!caller.isAdmin) {
+    res.status(403).json({ error: 'Only the agency owner or manager can upload presets.' });
+    return;
+  }
+
+  const title = String(req.body?.title || '').trim().slice(0, 80);
+  const tagline = String(req.body?.tagline || '').trim().slice(0, 140);
+  const badge = String(req.body?.badge || 'Agency Preset').trim().slice(0, 40);
+  const image = String(req.body?.image || '').trim();
+  const greeting = String(req.body?.greeting || '').trim().slice(0, 300);
+  const offerCode = String(req.body?.offerCode || '').trim().slice(0, 80);
+  const condition = String(req.body?.condition || '').trim().slice(0, 200);
+  const triggerTypeRaw = String(req.body?.triggerType || 'festival');
+  const triggerType = ['birthday', 'winback', 'regular', 'festival'].includes(triggerTypeRaw)
+    ? triggerTypeRaw
+    : 'festival';
+  const audienceRaw = String(req.body?.audience || 'all');
+  const audience = ['all', 'regular', 'inactive14', 'inactive30', 'manual'].includes(audienceRaw)
+    ? audienceRaw
+    : 'all';
+
+  if (!title) {
+    res.status(400).json({ error: 'Preset title is required.' });
+    return;
+  }
+  if (image.length > 600000) {
+    res.status(400).json({ error: 'Preset image is too large. Please upload a smaller image.' });
+    return;
+  }
+  const safeImage =
+    !image ||
+    image.startsWith('/') ||
+    image.startsWith('https://') ||
+    image.startsWith('http://') ||
+    image.startsWith('data:image/')
+      ? image
+      : '';
+
+  try {
+    const ref = adminDb.collection('campaign_presets').doc();
+    const docData = {
+      title,
+      tagline,
+      badge,
+      image: safeImage,
+      greeting,
+      offerCode,
+      condition,
+      triggerType,
+      audience,
+      createdAt: new Date().toISOString(),
+      createdBy: caller.email || ''
+    };
+    await ref.set(docData);
+    res.status(201).json({ preset: { id: ref.id, ...docData } });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to save preset.' });
+  }
+});
+
+app.delete('/api/presets/:id', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  if (!caller.isAdmin) {
+    res.status(403).json({ error: 'Only the agency owner or manager can delete presets.' });
+    return;
+  }
+  const id = String(req.params.id || '');
+  if (!ID_PATTERN.test(id)) {
+    res.status(400).json({ error: 'Invalid preset id.' });
+    return;
+  }
+  try {
+    await adminDb.collection('campaign_presets').doc(id).delete();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to delete preset.' });
+  }
+});
+
 const distDir = path.join(__dirname, 'dist');
 app.use(
   express.static(distDir, {
