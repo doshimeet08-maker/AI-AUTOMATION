@@ -2,6 +2,8 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { readFileSync } from 'fs';
+import crypto from 'crypto';
+import nodemailer from 'nodemailer';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -50,14 +52,17 @@ async function verifyCaller(req) {
     const email = String(decoded.email || '').trim().toLowerCase();
     const emailVerified = decoded.email_verified === true;
     let role = 'cafe_owner';
+    let memberCanApproveDelete = false;
     if (emailVerified && email === AGENCY_ADMIN_EMAIL) {
       role = 'admin';
     } else if (emailVerified && email && EMAIL_PATTERN.test(email)) {
       const memberSnap = await adminDb.collection('agency_members').doc(email).get();
       if (memberSnap.exists) {
-        const memberRole = String(memberSnap.data()?.role || '').trim().toLowerCase();
+        const mData = memberSnap.data() || {};
+        const memberRole = String(mData.role || '').trim().toLowerCase();
         if (memberRole === 'manager' || memberRole === 'employee') {
           role = memberRole;
+          memberCanApproveDelete = mData.canApproveDelete === true;
         }
       }
     }
@@ -66,6 +71,7 @@ async function verifyCaller(req) {
     const isEmployee = role === 'employee';
     const isAgencyStaff = isAdmin || isManager || isEmployee;
     const canManageCafes = isAdmin || isManager;
+    const canApproveDelete = isAdmin || isManager || (isEmployee && memberCanApproveDelete);
     return {
       caller: {
         token,
@@ -77,7 +83,8 @@ async function verifyCaller(req) {
         isManager,
         isEmployee,
         isAgencyStaff,
-        canManageCafes
+        canManageCafes,
+        canApproveDelete
       }
     };
   } catch {
@@ -762,7 +769,8 @@ app.get('/api/me', async (req, res) => {
     isManager: caller.isManager,
     isEmployee: caller.isEmployee,
     isAgencyStaff: caller.isAgencyStaff,
-    canManageCafes: caller.canManageCafes
+    canManageCafes: caller.canManageCafes,
+    canApproveDelete: caller.canApproveDelete
   });
 });
 
@@ -779,13 +787,17 @@ app.get('/api/team', async (req, res) => {
   try {
     const snap = await adminDb.collection('agency_members').get();
     const members = snap.docs
-      .map((d) => ({
-        email: d.id,
-        name: String(d.data()?.name || ''),
-        role: d.data()?.role === 'manager' ? 'manager' : 'employee',
-        addedBy: String(d.data()?.addedBy || ''),
-        createdAt: String(d.data()?.createdAt || '')
-      }))
+      .map((d) => {
+        const role = d.data()?.role === 'manager' ? 'manager' : 'employee';
+        return {
+          email: d.id,
+          name: String(d.data()?.name || ''),
+          role,
+          canApproveDelete: role === 'manager' ? true : d.data()?.canApproveDelete === true,
+          addedBy: String(d.data()?.addedBy || ''),
+          createdAt: String(d.data()?.createdAt || '')
+        };
+      })
       .sort((a, b) => a.role.localeCompare(b.role) || a.email.localeCompare(b.email));
     res.json({ members, adminEmail: AGENCY_ADMIN_EMAIL });
   } catch (err) {
@@ -807,6 +819,7 @@ app.post('/api/team', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const name = String(req.body?.name || '').trim().slice(0, 80);
   const role = String(req.body?.role || '').trim().toLowerCase();
+  const canApproveDelete = role === 'manager' ? true : req.body?.canApproveDelete === true;
 
   if (!email || email.length > 320 || !EMAIL_PATTERN.test(email)) {
     res.status(400).json({ error: 'Please enter a valid Google email address.' });
@@ -836,6 +849,7 @@ app.post('/api/team', async (req, res) => {
       email,
       name: name || email.split('@')[0],
       role,
+      canApproveDelete,
       addedBy: caller.email || '',
       createdAt: new Date().toISOString()
     };
@@ -843,6 +857,56 @@ app.post('/api/team', async (req, res) => {
     res.status(201).json({ member });
   } catch (err) {
     res.status(500).json({ error: 'Failed to save team member.' });
+  }
+});
+
+app.patch('/api/team/:email', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  if (!caller.canManageCafes) {
+    res.status(403).json({ error: 'Only an Admin or Manager can update team permissions.' });
+    return;
+  }
+
+  const email = decodeURIComponent(String(req.params.email || '')).trim().toLowerCase();
+  if (!email || !EMAIL_PATTERN.test(email)) {
+    res.status(400).json({ error: 'Invalid email address.' });
+    return;
+  }
+  if (email === AGENCY_ADMIN_EMAIL) {
+    res.status(400).json({ error: 'The primary Admin always has Delete OTP permission.' });
+    return;
+  }
+
+  try {
+    const docRef = adminDb.collection('agency_members').doc(email);
+    const existing = await docRef.get();
+    if (!existing.exists) {
+      res.status(404).json({ error: 'Team member not found.' });
+      return;
+    }
+    const current = existing.data() || {};
+    if (current.role === 'manager' && !caller.isAdmin) {
+      res.status(403).json({ error: 'Only the Admin can modify a Manager account.' });
+      return;
+    }
+    const nextCanApprove = current.role === 'manager' ? true : req.body?.canApproveDelete === true;
+    await docRef.set({ canApproveDelete: nextCanApprove }, { merge: true });
+    res.json({
+      member: {
+        email,
+        name: String(current.name || ''),
+        role: current.role === 'manager' ? 'manager' : 'employee',
+        canApproveDelete: nextCanApprove,
+        addedBy: String(current.addedBy || ''),
+        createdAt: String(current.createdAt || '')
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update team permissions.' });
   }
 });
 
@@ -885,6 +949,190 @@ app.delete('/api/team/:email', async (req, res) => {
   }
 });
 
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+
+function hashOtp(otp, salt) {
+  return crypto.createHash('sha256').update(`${salt}:${otp}`).digest('hex');
+}
+
+function isEmailConfigured() {
+  return Boolean(process.env.RESEND_API_KEY || (process.env.SMTP_USER && process.env.SMTP_PASS));
+}
+
+async function sendDeleteOtpEmail({ toEmail, cafeName, requestedBy, otp }) {
+  const subject = `Sugar RockTech Delete OTP for "${cafeName}": ${otp}`;
+  const text = [
+    `Hello,`,
+    ``,
+    `${requestedBy} requested to permanently delete the cafe "${cafeName}" in Sugar RockTech.`,
+    ``,
+    `Your 6-digit Delete Approval OTP is: ${otp}`,
+    ``,
+    `This code expires in 10 minutes and can be used only once.`,
+    `If you did not authorize this deletion, ignore this email.`
+  ].join('\n');
+
+  const html = `
+    <div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#0f172a;color:#f8fafc;border-radius:12px;">
+      <h2 style="margin:0 0 10px;font-size:18px;color:#f8fafc;">Delete Cafe Approval OTP</h2>
+      <p style="margin:0 0 14px;font-size:14px;color:#cbd5e1;">
+        <strong>${requestedBy}</strong> requested to permanently delete <strong>${cafeName}</strong> (and all its customers, visits, messages, and coupons).
+      </p>
+      <div style="background:#1e293b;border:1px solid #334155;border-radius:10px;padding:16px;text-align:center;margin:16px 0;">
+        <div style="font-size:12px;color:#94a3b8;text-transform:uppercase;letter-spacing:0.08em;">6-Digit OTP</div>
+        <div style="font-size:32px;font-weight:700;letter-spacing:0.25em;color:#6ee7b7;margin-top:6px;">${otp}</div>
+      </div>
+      <p style="margin:0;font-size:12px;color:#94a3b8;">
+        Expires in <strong>10 minutes</strong>. One-time use only. If you didn&apos;t request this, ignore this email.
+      </p>
+    </div>
+  `;
+
+  if (process.env.RESEND_API_KEY) {
+    const fromAddr = process.env.OTP_FROM_EMAIL || 'Sugar RockTech <onboarding@resend.dev>';
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: fromAddr,
+        to: [toEmail],
+        subject,
+        text,
+        html
+      })
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new Error(`Resend API error (${resp.status}): ${errBody.slice(0, 200)}`);
+    }
+    return;
+  }
+
+  if (process.env.SMTP_USER && process.env.SMTP_PASS) {
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST || 'smtp.gmail.com',
+      port: Number(process.env.SMTP_PORT || 465),
+      secure: (process.env.SMTP_SECURE || 'true') !== 'false',
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS
+      }
+    });
+    await transporter.sendMail({
+      from: process.env.OTP_FROM_EMAIL || `"Sugar RockTech" <${process.env.SMTP_USER}>`,
+      to: toEmail,
+      subject,
+      text,
+      html
+    });
+    return;
+  }
+
+  throw new Error('EMAIL_NOT_CONFIGURED');
+}
+
+async function resolveEligibleApprover(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || !EMAIL_PATTERN.test(clean)) return null;
+  if (clean === AGENCY_ADMIN_EMAIL) {
+    return { email: clean, name: 'Primary Admin', role: 'admin' };
+  }
+  const snap = await adminDb.collection('agency_members').doc(clean).get();
+  if (!snap.exists) return null;
+  const data = snap.data() || {};
+  if (data.role === 'manager') {
+    return { email: clean, name: String(data.name || clean), role: 'manager' };
+  }
+  if (data.role === 'employee' && data.canApproveDelete === true) {
+    return { email: clean, name: String(data.name || clean), role: 'employee' };
+  }
+  return null;
+}
+
+app.post('/api/cafes/:cafeId/delete-otp', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  if (!caller.canManageCafes && !caller.canApproveDelete) {
+    res.status(403).json({ error: 'Only an Admin, Manager, or authorized Employee can request a Delete OTP.' });
+    return;
+  }
+
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafe id.' });
+    return;
+  }
+
+  const approverEmail = String(req.body?.approverEmail || caller.email || '').trim().toLowerCase();
+  const approver = await resolveEligibleApprover(approverEmail);
+  if (!approver) {
+    res.status(400).json({
+      error: 'Selected email is not an authorized Delete OTP approver (Admin, Manager, or enabled Employee).'
+    });
+    return;
+  }
+
+  if (!isEmailConfigured()) {
+    res.status(503).json({
+      error:
+        'Email OTP sender is not configured yet on the server. Add SMTP_USER & SMTP_PASS (Gmail App Password) or RESEND_API_KEY in Cloud Run environment variables.'
+    });
+    return;
+  }
+
+  try {
+    const cafeSnap = await adminDb.collection('cafes').doc(cafeId).get();
+    if (!cafeSnap.exists) {
+      res.status(404).json({ error: 'Cafe not found.' });
+      return;
+    }
+    const cafeName = String(cafeSnap.data()?.name || cafeId);
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const salt = crypto.randomBytes(16).toString('hex');
+    const otpHash = hashOtp(otp, salt);
+    const expiresAt = Date.now() + OTP_TTL_MS;
+
+    await sendDeleteOtpEmail({
+      toEmail: approver.email,
+      cafeName,
+      requestedBy: caller.email,
+      otp
+    });
+
+    await adminDb.collection('delete_otps').doc(cafeId).set({
+      cafeId,
+      cafeName,
+      requestedBy: caller.email,
+      approverEmail: approver.email,
+      approverRole: approver.role,
+      salt,
+      otpHash,
+      attempts: 0,
+      expiresAt,
+      createdAt: new Date().toISOString()
+    });
+
+    res.json({
+      ok: true,
+      approverEmail: approver.email,
+      expiresInMinutes: 10
+    });
+  } catch (err) {
+    console.error('Failed to send delete OTP:', err instanceof Error ? err.message : err);
+    res.status(502).json({
+      error: 'Failed to send OTP email. Check SMTP/Resend credentials and try again.'
+    });
+  }
+});
+
 async function deleteQueryInBatches(colName, cafeId) {
   const snap = await adminDb.collection(colName).where('cafeId', '==', cafeId).get();
   if (snap.empty) return 0;
@@ -907,8 +1155,8 @@ app.delete('/api/cafes/:cafeId', async (req, res) => {
     res.status(401).json({ error });
     return;
   }
-  if (!caller.canManageCafes) {
-    res.status(403).json({ error: 'Only an Admin or Manager can delete cafes.' });
+  if (!caller.canManageCafes && !caller.canApproveDelete) {
+    res.status(403).json({ error: 'Only an Admin, Manager, or authorized Employee can delete cafes.' });
     return;
   }
 
@@ -918,14 +1166,62 @@ app.delete('/api/cafes/:cafeId', async (req, res) => {
     return;
   }
 
+  const otpInput = String(req.body?.otp || req.headers['x-delete-otp'] || '').trim();
+  if (!/^\d{6}$/.test(otpInput)) {
+    res.status(400).json({ error: 'Enter the 6-digit Delete OTP sent to the approver email.' });
+    return;
+  }
+
   try {
+    const otpRef = adminDb.collection('delete_otps').doc(cafeId);
+    const otpSnap = await otpRef.get();
+    if (!otpSnap.exists) {
+      res.status(403).json({ error: 'No active Delete OTP found. Click "Send 6-Digit OTP" first.' });
+      return;
+    }
+
+    const otpData = otpSnap.data() || {};
+    if (Date.now() > Number(otpData.expiresAt || 0)) {
+      await otpRef.delete();
+      res.status(403).json({ error: 'Delete OTP has expired. Please request a new OTP.' });
+      return;
+    }
+    if (Number(otpData.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+      await otpRef.delete();
+      res.status(403).json({ error: 'Too many wrong OTP attempts. Please request a new OTP.' });
+      return;
+    }
+
+    const expectedBuf = Buffer.from(String(otpData.otpHash || ''), 'hex');
+    const actualBuf = Buffer.from(hashOtp(otpInput, String(otpData.salt || '')), 'hex');
+    const matches =
+      expectedBuf.length === actualBuf.length &&
+      expectedBuf.length > 0 &&
+      crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+    if (!matches) {
+      const nextAttempts = Number(otpData.attempts || 0) + 1;
+      if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+        await otpRef.delete();
+        res.status(403).json({ error: 'Wrong OTP. Maximum attempts reached — please request a new OTP.' });
+      } else {
+        await otpRef.set({ attempts: nextAttempts }, { merge: true });
+        res.status(403).json({
+          error: `Incorrect OTP. ${OTP_MAX_ATTEMPTS - nextAttempts} attempt(s) remaining.`
+        });
+      }
+      return;
+    }
+
     const cafeRef = adminDb.collection('cafes').doc(cafeId);
     const cafeSnap = await cafeRef.get();
     if (!cafeSnap.exists) {
+      await otpRef.delete();
       res.status(404).json({ error: 'Cafe not found.' });
       return;
     }
 
+    await otpRef.delete();
     const [customers, messages, visits, coupons] = await Promise.all([
       deleteQueryInBatches('customers', cafeId),
       deleteQueryInBatches('messages', cafeId),
@@ -936,6 +1232,7 @@ app.delete('/api/cafes/:cafeId', async (req, res) => {
 
     res.json({
       ok: true,
+      approvedBy: otpData.approverEmail || caller.email,
       deletedCounts: { cafe: 1, customers, messages, visits, coupons }
     });
   } catch (err) {

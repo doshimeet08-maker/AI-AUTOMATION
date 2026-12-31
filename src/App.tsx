@@ -290,12 +290,19 @@ export default function App() {
   const autoLoadedAnalysisRef = useRef<Set<string>>(new Set());
 
   const [agencyRole, setAgencyRole] = useState<AgencyRole | 'cafe_owner' | null>(null);
+  const [canApproveDeleteFlag, setCanApproveDeleteFlag] = useState(false);
   const [teamMembers, setTeamMembers] = useState<AgencyMember[]>([]);
   const [teamBusy, setTeamBusy] = useState(false);
   const [showAddTeamRole, setShowAddTeamRole] = useState<'manager' | 'employee' | null>(null);
   const [teamName, setTeamName] = useState('');
   const [teamEmail, setTeamEmail] = useState('');
   const [deletingCafeId, setDeletingCafeId] = useState<string | null>(null);
+  const [deleteModalCafe, setDeleteModalCafe] = useState<CafeProfile | null>(null);
+  const [deleteOtpApprover, setDeleteOtpApprover] = useState(AGENCY_ADMIN_EMAIL);
+  const [deleteOtpCode, setDeleteOtpCode] = useState('');
+  const [deleteOtpSentTo, setDeleteOtpSentTo] = useState<string | null>(null);
+  const [deleteOtpBusy, setDeleteOtpBusy] = useState(false);
+  const [deleteOtpError, setDeleteOtpError] = useState<string | null>(null);
 
   const isPrimaryAdmin =
     Boolean(user?.emailVerified) && (user?.email || '').toLowerCase() === AGENCY_ADMIN_EMAIL;
@@ -304,6 +311,7 @@ export default function App() {
     (isPrimaryAdmin || agencyRole === 'admin' || agencyRole === 'manager' || agencyRole === 'employee');
   const canManageCafes =
     Boolean(user?.emailVerified) && (isPrimaryAdmin || agencyRole === 'admin' || agencyRole === 'manager');
+  const canApproveDelete = canManageCafes || (isAgencyStaff && canApproveDeleteFlag);
   // Kept named isAgencyAdmin so agency portal, Agency AI, and preset controls follow the staff/manager hierarchy cleanly
   const isAgencyAdmin = isAgencyStaff;
   const roleLabel = isPrimaryAdmin || agencyRole === 'admin'
@@ -402,6 +410,7 @@ export default function App() {
 
       const email = (currentUser.email || '').toLowerCase();
       let resolvedRole: AgencyRole | 'cafe_owner' = email === AGENCY_ADMIN_EMAIL ? 'admin' : 'cafe_owner';
+      let resolvedCanApproveDelete = resolvedRole === 'admin';
 
       if (resolvedRole !== 'admin') {
         try {
@@ -413,6 +422,7 @@ export default function App() {
             const data = await res.json();
             if (data.role === 'admin' || data.role === 'manager' || data.role === 'employee') {
               resolvedRole = data.role;
+              resolvedCanApproveDelete = data.canApproveDelete === true;
             }
           }
         } catch {
@@ -424,6 +434,7 @@ export default function App() {
 
       const staff = resolvedRole === 'admin' || resolvedRole === 'manager' || resolvedRole === 'employee';
       setAgencyRole(resolvedRole);
+      setCanApproveDeleteFlag(resolvedCanApproveDelete);
       setActiveTab(staff ? 'agency' : 'home');
 
       if (staff) {
@@ -876,40 +887,121 @@ export default function App() {
     }
   }
 
-  async function handleDeleteCafe(cafeItem: CafeProfile) {
-    if (!canManageCafes || !user) return;
-    const confirmed = window.confirm(
-      `Delete "${cafeItem.name}" permanently?\n\nThis will also delete all of its customers, visits, messages, and coupons. This cannot be undone.`
-    );
-    if (!confirmed) return;
-    setDeletingCafeId(cafeItem.id);
+  function openDeleteCafeModal(cafeItem: CafeProfile) {
+    if (!canApproveDelete || !user) return;
+    setDeleteModalCafe(cafeItem);
+    setDeleteOtpApprover((user.email || AGENCY_ADMIN_EMAIL).toLowerCase());
+    setDeleteOtpCode('');
+    setDeleteOtpSentTo(null);
+    setDeleteOtpError(null);
+  }
+
+  async function handleSendDeleteOtp() {
+    if (!deleteModalCafe || !user) return;
+    setDeleteOtpBusy(true);
+    setDeleteOtpError(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch(`/api/cafes/${encodeURIComponent(deleteModalCafe.id)}/delete-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ approverEmail: deleteOtpApprover })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to send Delete OTP.');
+      }
+      setDeleteOtpSentTo(data.approverEmail || deleteOtpApprover);
+      setBannerMsg(`6-digit Delete OTP sent to ${data.approverEmail || deleteOtpApprover}.`);
+    } catch (err) {
+      setDeleteOtpError(err instanceof Error ? err.message : 'Failed to send Delete OTP.');
+    } finally {
+      setDeleteOtpBusy(false);
+    }
+  }
+
+  async function handleConfirmDeleteCafe(e: React.FormEvent) {
+    e.preventDefault();
+    if (!deleteModalCafe || !user) return;
+    const cleanOtp = deleteOtpCode.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setDeleteOtpError('Please enter the 6-digit OTP code.');
+      return;
+    }
+    const targetCafe = deleteModalCafe;
+    setDeletingCafeId(targetCafe.id);
+    setDeleteOtpBusy(true);
+    setDeleteOtpError(null);
     setErrorMsg(null);
     setBannerMsg(null);
     try {
       const token = await user.getIdToken();
-      const res = await fetch(`/api/cafes/${encodeURIComponent(cafeItem.id)}`, {
+      const res = await fetch(`/api/cafes/${encodeURIComponent(targetCafe.id)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ otp: cleanOtp })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'Failed to delete cafe.');
       }
-      if (selectedCafeId === cafeItem.id) setSelectedCafeId(null);
-      if (inspectCafeId === cafeItem.id) setInspectCafeId(null);
+      if (selectedCafeId === targetCafe.id) setSelectedCafeId(null);
+      if (inspectCafeId === targetCafe.id) setInspectCafeId(null);
       setCafeReports((prev) => {
         const next = { ...prev };
-        delete next[cafeItem.id];
+        delete next[targetCafe.id];
         return next;
       });
       const counts = data.deletedCounts || {};
       setBannerMsg(
-        `Deleted "${cafeItem.name}" (${counts.customers || 0} customers, ${counts.visits || 0} visits, ${counts.messages || 0} messages, ${counts.coupons || 0} coupons).`
+        `Deleted "${targetCafe.name}" (approved by ${data.approvedBy || deleteOtpApprover}) — ${counts.customers || 0} customers, ${counts.visits || 0} visits, ${counts.messages || 0} messages, ${counts.coupons || 0} coupons removed.`
       );
+      setDeleteModalCafe(null);
+      setDeleteOtpCode('');
+      setDeleteOtpSentTo(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete cafe.');
+      setDeleteOtpError(err instanceof Error ? err.message : 'Failed to delete cafe.');
     } finally {
       setDeletingCafeId(null);
+      setDeleteOtpBusy(false);
+    }
+  }
+
+  async function handleToggleDeleteOtp(member: AgencyMember) {
+    if (!user || !canManageCafes || member.role !== 'employee') return;
+    setTeamBusy(true);
+    setErrorMsg(null);
+    setBannerMsg(null);
+    try {
+      const token = await user.getIdToken();
+      const nextVal = !member.canApproveDelete;
+      const res = await fetch(`/api/team/${encodeURIComponent(member.email)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ canApproveDelete: nextVal })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update Delete OTP permission.');
+      }
+      const updated: AgencyMember = data.member;
+      setTeamMembers((prev) => prev.map((m) => (m.email === updated.email ? updated : m)));
+      setBannerMsg(
+        `${updated.name || updated.email}: Delete OTP approval ${updated.canApproveDelete ? 'enabled' : 'disabled'}.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update permission.');
+    } finally {
+      setTeamBusy(false);
     }
   }
 
@@ -1938,12 +2030,12 @@ export default function App() {
                                   >
                                     Open
                                   </button>
-                                  {canManageCafes && (
+                                  {canApproveDelete && (
                                     <button
                                       type="button"
                                       className="btn btn-secondary btn-sm"
                                       disabled={deletingCafeId === c.id}
-                                      onClick={() => handleDeleteCafe(c)}
+                                      onClick={() => openDeleteCafeModal(c)}
                                       style={{
                                         color: '#f87171',
                                         borderColor: 'rgba(248, 113, 113, 0.35)'
@@ -2264,6 +2356,7 @@ export default function App() {
                       <th>Name</th>
                       <th>Google Email</th>
                       <th>Role</th>
+                      <th>Delete OTP</th>
                       <th style={{ textAlign: 'right' }}>Action</th>
                     </tr>
                   </thead>
@@ -2274,13 +2367,16 @@ export default function App() {
                       <td>
                         <span className="badge badge-success">Admin</span>
                       </td>
+                      <td>
+                        <span className="badge badge-success">Always Allowed</span>
+                      </td>
                       <td style={{ textAlign: 'right' }}>
                         <span className="muted" style={{ fontSize: '0.74rem' }}>Owner</span>
                       </td>
                     </tr>
                     {teamMembers.length === 0 ? (
                       <tr>
-                        <td colSpan={4} className="muted" style={{ textAlign: 'center', padding: '14px' }}>
+                        <td colSpan={5} className="muted" style={{ textAlign: 'center', padding: '14px' }}>
                           No managers or employees added yet. Click <strong>+ Add Employee</strong>{isPrimaryAdmin ? <> or <strong>+ Add Manager</strong></> : ''} to invite someone.
                         </td>
                       </tr>
@@ -2295,6 +2391,29 @@ export default function App() {
                               <span className={m.role === 'manager' ? 'badge badge-warn' : 'badge badge-neutral'}>
                                 {m.role === 'manager' ? 'Manager' : 'Employee'}
                               </span>
+                            </td>
+                            <td>
+                              {m.role === 'manager' ? (
+                                <span className="badge badge-success">Always Allowed</span>
+                              ) : canManageCafes ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={teamBusy}
+                                  onClick={() => handleToggleDeleteOtp(m)}
+                                  style={
+                                    m.canApproveDelete
+                                      ? { color: '#6ee7b7', borderColor: 'rgba(110, 231, 183, 0.4)' }
+                                      : undefined
+                                  }
+                                >
+                                  {m.canApproveDelete ? 'Allowed (Click to turn off)' : 'Off (Click to allow)'}
+                                </button>
+                              ) : (
+                                <span className={m.canApproveDelete ? 'badge badge-success' : 'badge badge-neutral'}>
+                                  {m.canApproveDelete ? 'Allowed' : 'Off'}
+                                </span>
+                              )}
                             </td>
                             <td style={{ textAlign: 'right' }}>
                               {canRemove ? (
@@ -4312,6 +4431,138 @@ export default function App() {
         <span>Partner caf&eacute;s &amp; reception workflow synced live.</span>
       </footer>
       </div>
+      {deleteModalCafe && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-otp-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1200,
+            background: 'rgba(2, 6, 23, 0.78)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px'
+          }}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: '460px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+              borderColor: 'rgba(248, 113, 113, 0.45)'
+            }}
+          >
+            <div>
+              <h2 id="delete-otp-title" style={{ margin: 0, fontSize: '1.1rem', color: '#f87171' }}>
+                Delete &ldquo;{deleteModalCafe.name}&rdquo; with Email OTP
+              </h2>
+              <p className="muted" style={{ margin: '6px 0 0', fontSize: '0.82rem' }}>
+                This permanently deletes the caf&eacute; and all of its customers, visits, messages, and coupons. A 6-digit one-time code must be sent to an authorized approver&apos;s Google email.
+              </p>
+            </div>
+
+            {deleteOtpError && (
+              <div className="banner banner-error" role="alert" style={{ margin: 0 }}>
+                <span>{deleteOtpError}</span>
+              </div>
+            )}
+
+            {deleteOtpSentTo && (
+              <div className="banner banner-success" style={{ margin: 0 }}>
+                <span>
+                  6-digit OTP sent to <strong>{deleteOtpSentTo}</strong>. Expires in 10 minutes.
+                </span>
+              </div>
+            )}
+
+            <div>
+              <label className="field-label" htmlFor="deleteOtpApproverSelect">
+                Send OTP to Approver Email
+              </label>
+              <select
+                id="deleteOtpApproverSelect"
+                value={deleteOtpApprover}
+                onChange={(e) => setDeleteOtpApprover(e.target.value)}
+                disabled={deleteOtpBusy}
+              >
+                <option value={AGENCY_ADMIN_EMAIL}>
+                  Primary Admin — {AGENCY_ADMIN_EMAIL}
+                </option>
+                {teamMembers
+                  .filter((m) => m.role === 'manager' || m.canApproveDelete)
+                  .map((m) => (
+                    <option key={m.email} value={m.email}>
+                      {m.role === 'manager' ? 'Manager' : 'Authorized Employee'} — {m.name || m.email} ({m.email})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={deleteOtpBusy}
+              onClick={handleSendDeleteOtp}
+            >
+              {deleteOtpBusy && !deleteOtpSentTo
+                ? 'Sending OTP...'
+                : deleteOtpSentTo
+                  ? 'Resend 6-Digit OTP'
+                  : 'Send 6-Digit OTP'}
+            </button>
+
+            <form onSubmit={handleConfirmDeleteCafe} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label className="field-label" htmlFor="deleteOtpCodeInput">
+                  Enter 6-Digit OTP Code
+                </label>
+                <input
+                  id="deleteOtpCodeInput"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="\d{6}"
+                  maxLength={6}
+                  placeholder="123456"
+                  value={deleteOtpCode}
+                  onChange={(e) => setDeleteOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  disabled={deleteOtpBusy}
+                  style={{ letterSpacing: '0.2em', fontWeight: 700, textAlign: 'center', fontSize: '1.1rem' }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={deleteOtpBusy}
+                  onClick={() => {
+                    setDeleteModalCafe(null);
+                    setDeleteOtpCode('');
+                    setDeleteOtpSentTo(null);
+                    setDeleteOtpError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={deleteOtpBusy || deleteOtpCode.length !== 6}
+                  style={{ background: '#dc2626', borderColor: '#dc2626' }}
+                >
+                  {deleteOtpBusy && deleteOtpCode.length === 6 ? 'Verifying & Deleting...' : 'Confirm Permanent Delete'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
       <AiChatWidget
         isAgencyAdmin={isAgencyAdmin}
         activeCafe={activeCafe}

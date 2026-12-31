@@ -6,6 +6,7 @@ export interface AgencyMember {
   email: string;
   name: string;
   role: AgencyRole;
+  canApproveDelete?: boolean;
   addedBy: string;
   createdAt: string;
 }
