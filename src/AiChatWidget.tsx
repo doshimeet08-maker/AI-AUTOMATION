@@ -124,7 +124,7 @@ export default function AiChatWidget({
             `${c.name} | visits:${c.visits} | spend:₹${c.totalSpentInr} | card:${c.loyaltyId}`
         )
         .join('\n');
-      return `Role: Agency Owner\nCafes (${cafes.length}): ${cafeLines}\nSample Customers (${customers.length} total):\n${custSample}`;
+      return `Role: Admin / Manager\nCafes (${cafes.length}): ${cafeLines}\nSample Customers (${customers.length} total):\n${custSample}`;
     }
     return `Role: Cafe Owner\nActive Cafe: ${activeCafe?.name || 'Cafe'} (${activeCafe?.city || ''})\nTotal Customers: ${customers.length}`;
   }

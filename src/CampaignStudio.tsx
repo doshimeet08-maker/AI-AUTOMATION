@@ -769,14 +769,14 @@ export default function CampaignStudio({
 
         {!isAgencyAdmin && (
           <div className="muted" style={{ fontSize: '0.76rem' }}>
-            New presets can only be uploaded by the agency owner or manager.
+            New presets can only be uploaded by an Admin or Manager.
           </div>
         )}
 
         {presetError && <div style={{ color: '#f87171', fontSize: '0.82rem' }}>{presetError}</div>}
         {presetMsg && <div style={{ color: '#6ee7b7', fontSize: '0.82rem' }}>{presetMsg}</div>}
 
-        {/* Agency Owner / Manager Upload Form */}
+        {/* Admin / Manager Upload Form */}
         {isAgencyAdmin && showUploadPreset && (
           <form
             onSubmit={handleSavePreset}
@@ -790,7 +790,7 @@ export default function CampaignStudio({
               background: 'rgba(16,185,129,0.06)'
             }}
           >
-            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>Upload New Agency Preset (Agency Owner / Manager Only)</div>
+            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>Upload New Agency Preset (Admin / Manager Only)</div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
               <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.8rem' }}>
                 Preset Title *

@@ -26,6 +26,8 @@ import {
 } from './firebase';
 import {
   AgencyAnalyticsReport,
+  AgencyMember,
+  AgencyRole,
   CafeAnalyticsReport,
   CafeProfile,
   CafeStatus,
@@ -287,8 +289,30 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const autoLoadedAnalysisRef = useRef<Set<string>>(new Set());
 
-  const isAgencyAdmin =
+  const [agencyRole, setAgencyRole] = useState<AgencyRole | 'cafe_owner' | null>(null);
+  const [teamMembers, setTeamMembers] = useState<AgencyMember[]>([]);
+  const [teamBusy, setTeamBusy] = useState(false);
+  const [showAddTeamRole, setShowAddTeamRole] = useState<'manager' | 'employee' | null>(null);
+  const [teamName, setTeamName] = useState('');
+  const [teamEmail, setTeamEmail] = useState('');
+  const [deletingCafeId, setDeletingCafeId] = useState<string | null>(null);
+
+  const isPrimaryAdmin =
     Boolean(user?.emailVerified) && (user?.email || '').toLowerCase() === AGENCY_ADMIN_EMAIL;
+  const isAgencyStaff =
+    Boolean(user?.emailVerified) &&
+    (isPrimaryAdmin || agencyRole === 'admin' || agencyRole === 'manager' || agencyRole === 'employee');
+  const canManageCafes =
+    Boolean(user?.emailVerified) && (isPrimaryAdmin || agencyRole === 'admin' || agencyRole === 'manager');
+  // Kept named isAgencyAdmin so agency portal, Agency AI, and preset controls follow the staff/manager hierarchy cleanly
+  const isAgencyAdmin = isAgencyStaff;
+  const roleLabel = isPrimaryAdmin || agencyRole === 'admin'
+    ? 'Admin'
+    : agencyRole === 'manager'
+      ? 'Manager'
+      : agencyRole === 'employee'
+        ? 'Employee'
+        : user?.email || 'Account';
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -311,8 +335,9 @@ export default function App() {
     let unsubMsgs: (() => void) | null = null;
     let unsubVisits: (() => void) | null = null;
     let unsubCoupons: (() => void) | null = null;
+    let authSeq = 0;
 
-    const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
+    const cleanupSubs = () => {
       unsubCafes?.();
       unsubCusts?.();
       unsubMsgs?.();
@@ -323,11 +348,18 @@ export default function App() {
       unsubMsgs = null;
       unsubVisits = null;
       unsubCoupons = null;
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, async (currentUser) => {
+      const seq = ++authSeq;
+      cleanupSubs();
 
       setUser(currentUser);
       setAuthReady(true);
 
       if (!currentUser) {
+        setAgencyRole(null);
+        setTeamMembers([]);
         setCafes([]);
         setCustomers([]);
         setMessages([]);
@@ -343,6 +375,8 @@ export default function App() {
       }
 
       if (currentUser.emailVerified !== true) {
+        setAgencyRole(null);
+        setTeamMembers([]);
         setCafes([]);
         setCustomers([]);
         setMessages([]);
@@ -367,10 +401,51 @@ export default function App() {
       }
 
       const email = (currentUser.email || '').toLowerCase();
-      const admin = email === AGENCY_ADMIN_EMAIL;
-      setActiveTab(admin ? 'agency' : 'home');
+      let resolvedRole: AgencyRole | 'cafe_owner' = email === AGENCY_ADMIN_EMAIL ? 'admin' : 'cafe_owner';
 
-      const cafesQ = admin
+      if (resolvedRole !== 'admin') {
+        try {
+          const token = await currentUser.getIdToken();
+          const res = await fetch('/api/me', {
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.role === 'admin' || data.role === 'manager' || data.role === 'employee') {
+              resolvedRole = data.role;
+            }
+          }
+        } catch {
+          // Fall back to cafe_owner if /api/me is temporarily unreachable
+        }
+      }
+
+      if (seq !== authSeq) return;
+
+      const staff = resolvedRole === 'admin' || resolvedRole === 'manager' || resolvedRole === 'employee';
+      setAgencyRole(resolvedRole);
+      setActiveTab(staff ? 'agency' : 'home');
+
+      if (staff) {
+        try {
+          const token = await currentUser.getIdToken();
+          const teamRes = await fetch('/api/team', {
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          if (teamRes.ok && seq === authSeq) {
+            const teamData = await teamRes.json();
+            setTeamMembers(Array.isArray(teamData.members) ? teamData.members : []);
+          }
+        } catch {
+          // Non-fatal
+        }
+      } else {
+        setTeamMembers([]);
+      }
+
+      if (seq !== authSeq) return;
+
+      const cafesQ = staff
         ? query(collection(db, 'cafes'))
         : query(collection(db, 'cafes'), where('ownerEmail', '==', email));
 
@@ -388,7 +463,7 @@ export default function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'cafes')
       );
 
-      const custsQ = admin
+      const custsQ = staff
         ? query(collection(db, 'customers'))
         : query(collection(db, 'customers'), where('ownerEmail', '==', email));
 
@@ -406,7 +481,7 @@ export default function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'customers')
       );
 
-      const msgsQ = admin
+      const msgsQ = staff
         ? query(collection(db, 'messages'))
         : query(collection(db, 'messages'), where('ownerEmail', '==', email));
 
@@ -424,7 +499,7 @@ export default function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
       );
 
-      const visitsQ = admin
+      const visitsQ = staff
         ? query(collection(db, 'visits'))
         : query(collection(db, 'visits'), where('ownerEmail', '==', email));
 
@@ -442,7 +517,7 @@ export default function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'visits')
       );
 
-      const couponsQ = admin
+      const couponsQ = staff
         ? query(collection(db, 'coupons'))
         : query(collection(db, 'coupons'), where('ownerEmail', '==', email));
 
@@ -462,12 +537,9 @@ export default function App() {
     });
 
     return () => {
+      authSeq += 1;
       unsubAuth();
-      unsubCafes?.();
-      unsubCusts?.();
-      unsubMsgs?.();
-      unsubVisits?.();
-      unsubCoupons?.();
+      cleanupSubs();
     };
   }, []);
 
@@ -801,6 +873,120 @@ export default function App() {
       setBannerMsg(`${cafeItem.name} status updated to ${status}.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `cafes/${cafeItem.id}`);
+    }
+  }
+
+  async function handleDeleteCafe(cafeItem: CafeProfile) {
+    if (!canManageCafes || !user) return;
+    const confirmed = window.confirm(
+      `Delete "${cafeItem.name}" permanently?\n\nThis will also delete all of its customers, visits, messages, and coupons. This cannot be undone.`
+    );
+    if (!confirmed) return;
+    setDeletingCafeId(cafeItem.id);
+    setErrorMsg(null);
+    setBannerMsg(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch(`/api/cafes/${encodeURIComponent(cafeItem.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete cafe.');
+      }
+      if (selectedCafeId === cafeItem.id) setSelectedCafeId(null);
+      if (inspectCafeId === cafeItem.id) setInspectCafeId(null);
+      setCafeReports((prev) => {
+        const next = { ...prev };
+        delete next[cafeItem.id];
+        return next;
+      });
+      const counts = data.deletedCounts || {};
+      setBannerMsg(
+        `Deleted "${cafeItem.name}" (${counts.customers || 0} customers, ${counts.visits || 0} visits, ${counts.messages || 0} messages, ${counts.coupons || 0} coupons).`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete cafe.');
+    } finally {
+      setDeletingCafeId(null);
+    }
+  }
+
+  async function handleAddTeamMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user || !showAddTeamRole || !canManageCafes) return;
+    const cleanEmail = teamEmail.trim().toLowerCase();
+    const cleanName = teamName.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setErrorMsg('Please enter a valid Google email address.');
+      return;
+    }
+    setTeamBusy(true);
+    setErrorMsg(null);
+    setBannerMsg(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/team', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          name: cleanName,
+          role: showAddTeamRole
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to add team member.');
+      }
+      const added: AgencyMember = data.member;
+      setTeamMembers((prev) =>
+        [...prev.filter((m) => m.email !== added.email), added].sort(
+          (a, b) => a.role.localeCompare(b.role) || a.email.localeCompare(b.email)
+        )
+      );
+      setBannerMsg(
+        `Added ${added.name} (${added.email}) as ${added.role === 'manager' ? 'Manager' : 'Employee'}.`
+      );
+      setTeamEmail('');
+      setTeamName('');
+      setShowAddTeamRole(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to add team member.');
+    } finally {
+      setTeamBusy(false);
+    }
+  }
+
+  async function handleRemoveTeamMember(member: AgencyMember) {
+    if (!user || !canManageCafes) return;
+    const confirmed = window.confirm(
+      `Remove ${member.name || member.email} (${member.role}) from the team?`
+    );
+    if (!confirmed) return;
+    setTeamBusy(true);
+    setErrorMsg(null);
+    setBannerMsg(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch(`/api/team/${encodeURIComponent(member.email)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to remove team member.');
+      }
+      setTeamMembers((prev) => prev.filter((m) => m.email !== member.email));
+      setBannerMsg(`Removed ${member.email} from the team.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove team member.');
+    } finally {
+      setTeamBusy(false);
     }
   }
 
@@ -1523,7 +1709,7 @@ export default function App() {
                 Homepage
               </button>
               <span className="badge badge-neutral">
-                {isAgencyAdmin ? 'Agency Owner' : user.email}
+                {isAgencyAdmin ? roleLabel : user.email}
               </span>
               <span className="avatar-circle" title={user.email || 'Account'}>
                 {userInitials}
@@ -1577,7 +1763,7 @@ export default function App() {
           <div className="card" style={{ textAlign: 'center', padding: '32px 20px' }}>
             <h2 style={{ margin: '0 0 8px', fontSize: '1.1rem' }}>No Cafe Account Linked Yet</h2>
             <p className="muted" style={{ margin: 0, fontSize: '0.88rem' }}>
-              Signed in as <strong>{user.email}</strong>. Ask your Agency Owner to add this email under <strong>Agency Accounts</strong> to activate your cafe dashboard.
+              Signed in as <strong>{user.email}</strong>. Ask your Admin to add this email under <strong>Agency Accounts</strong> to activate your cafe dashboard.
             </p>
           </div>
         )}
@@ -1708,6 +1894,7 @@ export default function App() {
                                 <select
                                   aria-label={`Status for ${c.name}`}
                                   value={c.status}
+                                  disabled={!canManageCafes}
                                   onChange={(e) => handleUpdateCafeStatus(c, e.target.value as CafeStatus)}
                                   style={{ width: 'auto', padding: '4px 8px', fontSize: '0.76rem' }}
                                 >
@@ -1751,6 +1938,20 @@ export default function App() {
                                   >
                                     Open
                                   </button>
+                                  {canManageCafes && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      disabled={deletingCafeId === c.id}
+                                      onClick={() => handleDeleteCafe(c)}
+                                      style={{
+                                        color: '#f87171',
+                                        borderColor: 'rgba(248, 113, 113, 0.35)'
+                                      }}
+                                    >
+                                      {deletingCafeId === c.id ? 'Deleting...' : 'Delete'}
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -1895,7 +2096,8 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Add a Café Owner Form */}
+                {/* Add a Café Owner Form (Admin & Manager only) */}
+                {canManageCafes && (
                 <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                   <div>
                     <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Add a caf&eacute; owner</h2>
@@ -1957,6 +2159,167 @@ export default function App() {
                     </button>
                   </form>
                 </div>
+                )}
+              </div>
+            </div>
+
+            {/* Team Access: Admin, Managers & Employees */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Team Access (Admin, Manager &amp; Employees)</h2>
+                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.78rem' }}>
+                    Admin manages everything. Managers can add, edit, pause, or delete caf&eacute;s and add Employees. Employees can view caf&eacute;s and manage customer records.
+                  </p>
+                </div>
+                {canManageCafes && (
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {isPrimaryAdmin && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={teamBusy}
+                        onClick={() => {
+                          setShowAddTeamRole(showAddTeamRole === 'manager' ? null : 'manager');
+                          setTeamName('');
+                          setTeamEmail('');
+                        }}
+                      >
+                        + Add Manager
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={teamBusy}
+                      onClick={() => {
+                        setShowAddTeamRole(showAddTeamRole === 'employee' ? null : 'employee');
+                        setTeamName('');
+                        setTeamEmail('');
+                      }}
+                    >
+                      + Add Employee
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {showAddTeamRole && canManageCafes && (
+                <form
+                  onSubmit={handleAddTeamMember}
+                  className="subcard"
+                  style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'flex-end' }}
+                >
+                  <div style={{ flex: '1 1 180px' }}>
+                    <label style={{ display: 'block', fontSize: '0.74rem', marginBottom: '4px' }}>
+                      {showAddTeamRole === 'manager' ? 'Manager Name' : 'Employee Name'}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Rohan Shah"
+                      value={teamName}
+                      onChange={(e) => setTeamName(e.target.value)}
+                      maxLength={80}
+                    />
+                  </div>
+                  <div style={{ flex: '2 1 240px' }}>
+                    <label style={{ display: 'block', fontSize: '0.74rem', marginBottom: '4px' }}>
+                      Google Email Address
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="name@gmail.com"
+                      value={teamEmail}
+                      onChange={(e) => setTeamEmail(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={teamBusy}>
+                      {teamBusy
+                        ? 'Saving...'
+                        : showAddTeamRole === 'manager'
+                          ? 'Save Manager'
+                          : 'Save Employee'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setShowAddTeamRole(null);
+                        setTeamName('');
+                        setTeamEmail('');
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Google Email</th>
+                      <th>Role</th>
+                      <th style={{ textAlign: 'right' }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td style={{ fontWeight: 600 }}>Primary Admin</td>
+                      <td>{AGENCY_ADMIN_EMAIL}</td>
+                      <td>
+                        <span className="badge badge-success">Admin</span>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <span className="muted" style={{ fontSize: '0.74rem' }}>Owner</span>
+                      </td>
+                    </tr>
+                    {teamMembers.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="muted" style={{ textAlign: 'center', padding: '14px' }}>
+                          No managers or employees added yet. Click <strong>+ Add Employee</strong>{isPrimaryAdmin ? <> or <strong>+ Add Manager</strong></> : ''} to invite someone.
+                        </td>
+                      </tr>
+                    ) : (
+                      teamMembers.map((m) => {
+                        const canRemove = isPrimaryAdmin || (canManageCafes && m.role === 'employee');
+                        return (
+                          <tr key={m.email}>
+                            <td style={{ fontWeight: 600 }}>{m.name || m.email.split('@')[0]}</td>
+                            <td>{m.email}</td>
+                            <td>
+                              <span className={m.role === 'manager' ? 'badge badge-warn' : 'badge badge-neutral'}>
+                                {m.role === 'manager' ? 'Manager' : 'Employee'}
+                              </span>
+                            </td>
+                            <td style={{ textAlign: 'right' }}>
+                              {canRemove ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={teamBusy}
+                                  onClick={() => handleRemoveTeamMember(m)}
+                                  style={{
+                                    color: '#f87171',
+                                    borderColor: 'rgba(248, 113, 113, 0.35)'
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              ) : (
+                                <span className="muted" style={{ fontSize: '0.74rem' }}>Admin only</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
 
@@ -3437,7 +3800,7 @@ export default function App() {
             busy={busy}
             isCafePaused={isCafePaused}
             aiBusy={aiBusy}
-            isAgencyAdmin={isAgencyAdmin}
+            isAgencyAdmin={canManageCafes}
             getIdToken={async () => (user ? user.getIdToken() : null)}
             getSegmentKey={(c) => getSegment(c).key}
             onGenerateAi={async (trig, hint) => {

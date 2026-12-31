@@ -1,5 +1,14 @@
 export type LoyaltyMode = 'hybrid' | 'qr' | 'physical_card';
 export type CafeStatus = 'pilot' | 'active' | 'paused';
+export type AgencyRole = 'admin' | 'manager' | 'employee';
+
+export interface AgencyMember {
+  email: string;
+  name: string;
+  role: AgencyRole;
+  addedBy: string;
+  createdAt: string;
+}
 
 export interface CafeProfile {
   id: string;

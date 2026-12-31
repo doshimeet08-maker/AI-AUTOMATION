@@ -33,6 +33,8 @@ const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 
+const EMAIL_PATTERN = /^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/;
+
 async function verifyCaller(req) {
   const authHeader = req.headers.authorization || '';
   const token =
@@ -47,13 +49,35 @@ async function verifyCaller(req) {
     const decoded = await adminAuth.verifyIdToken(token);
     const email = String(decoded.email || '').trim().toLowerCase();
     const emailVerified = decoded.email_verified === true;
+    let role = 'cafe_owner';
+    if (emailVerified && email === AGENCY_ADMIN_EMAIL) {
+      role = 'admin';
+    } else if (emailVerified && email && EMAIL_PATTERN.test(email)) {
+      const memberSnap = await adminDb.collection('agency_members').doc(email).get();
+      if (memberSnap.exists) {
+        const memberRole = String(memberSnap.data()?.role || '').trim().toLowerCase();
+        if (memberRole === 'manager' || memberRole === 'employee') {
+          role = memberRole;
+        }
+      }
+    }
+    const isAdmin = role === 'admin';
+    const isManager = role === 'manager';
+    const isEmployee = role === 'employee';
+    const isAgencyStaff = isAdmin || isManager || isEmployee;
+    const canManageCafes = isAdmin || isManager;
     return {
       caller: {
         token,
         uid: decoded.uid,
         email,
         emailVerified,
-        isAdmin: emailVerified && email === AGENCY_ADMIN_EMAIL
+        role,
+        isAdmin,
+        isManager,
+        isEmployee,
+        isAgencyStaff,
+        canManageCafes
       }
     };
   } catch {
@@ -63,13 +87,10 @@ async function verifyCaller(req) {
 
 function canAccessCafeData(caller, cafeData) {
   if (!cafeData || typeof cafeData !== 'object') return false;
-  if (caller.isAdmin) return true;
+  if (caller.isAgencyStaff) return true;
   if (!caller.emailVerified) return false;
-  const ownerId = String(cafeData.ownerId || '').trim();
   const ownerEmail = String(cafeData.ownerEmail || '').trim().toLowerCase();
-  const matchesUid = Boolean(ownerId && ownerId === caller.uid);
-  const matchesEmail = Boolean(ownerEmail && ownerEmail === caller.email);
-  return matchesUid || matchesEmail;
+  return Boolean(ownerEmail && ownerEmail === caller.email);
 }
 
 async function readScopedCollection(colName, cafeId, expectedOwnerId, expectedOwnerEmail) {
@@ -184,8 +205,8 @@ app.post('/api/analytics/agency', async (req, res) => {
     res.status(401).json({ error });
     return;
   }
-  if (!caller.isAdmin) {
-    res.status(403).json({ error: 'Forbidden: agency admin access required' });
+  if (!caller.isAgencyStaff) {
+    res.status(403).json({ error: 'Forbidden: agency staff access required' });
     return;
   }
 
@@ -482,7 +503,7 @@ app.post('/api/ai-chat', async (req, res) => {
     return;
   }
 
-  const isAgency = Boolean(caller.isAdmin);
+  const isAgency = Boolean(caller.isAgencyStaff);
   let cafeName = 'your café';
   let creditsUsed = 0;
 
@@ -534,7 +555,7 @@ app.post('/api/ai-chat', async (req, res) => {
   if (!apiKey) {
     const fallbackReply = isAgency
       ? 'GEMINI_API_KEY is not configured yet on the server. Once set, I can help you format Excel/CSV data, guide you through Sugar RockTech, and draft campaigns.'
-      : `GEMINI_API_KEY is not configured yet on the server. Meanwhile, for ${cafeName}, you can use the smart templates in Campaigns or ask your agency admin to enable the Gemini API key.`;
+      : `GEMINI_API_KEY is not configured yet on the server. Meanwhile, for ${cafeName}, you can use the smart templates in Campaigns or ask your Admin to enable the Gemini API key.`;
     res.json({
       source: 'fallback',
       reply: fallbackReply,
@@ -547,7 +568,7 @@ app.post('/api/ai-chat', async (req, res) => {
   const systemInstruction = isAgency
     ? [
         'You are the Sugar RockTech All-Rounder Agency AI Assistant.',
-        'You help the agency owner with:',
+        'You help the Admin, Manager, and agency team with:',
         '1. Excel / CSV Data Maker: When asked to format or export data into Excel/CSV, output a clean, valid CSV inside a ```csv ... ``` code block so the user can download it with one click.',
         '2. Website & Dashboard Direction: Explain how to use Home, Cafés, Customers, Reception Register, Campaigns, and Advanced Analysis.',
         '3. Campaign Strategy & Copywriting: Write WhatsApp loyalty messages and suggest segments.',
@@ -645,8 +666,8 @@ app.post('/api/presets', async (req, res) => {
     res.status(401).json({ error });
     return;
   }
-  if (!caller.isAdmin) {
-    res.status(403).json({ error: 'Only the agency owner or manager can upload presets.' });
+  if (!caller.canManageCafes) {
+    res.status(403).json({ error: 'Only an Admin or Manager can upload presets.' });
     return;
   }
 
@@ -711,8 +732,8 @@ app.delete('/api/presets/:id', async (req, res) => {
     res.status(401).json({ error });
     return;
   }
-  if (!caller.isAdmin) {
-    res.status(403).json({ error: 'Only the agency owner or manager can delete presets.' });
+  if (!caller.canManageCafes) {
+    res.status(403).json({ error: 'Only an Admin or Manager can delete presets.' });
     return;
   }
   const id = String(req.params.id || '');
@@ -725,6 +746,201 @@ app.delete('/api/presets/:id', async (req, res) => {
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Failed to delete preset.' });
+  }
+});
+
+app.get('/api/me', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  res.json({
+    email: caller.email,
+    role: caller.role,
+    isAdmin: caller.isAdmin,
+    isManager: caller.isManager,
+    isEmployee: caller.isEmployee,
+    isAgencyStaff: caller.isAgencyStaff,
+    canManageCafes: caller.canManageCafes
+  });
+});
+
+app.get('/api/team', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  if (!caller.isAgencyStaff) {
+    res.status(403).json({ error: 'Forbidden: agency staff access required' });
+    return;
+  }
+  try {
+    const snap = await adminDb.collection('agency_members').get();
+    const members = snap.docs
+      .map((d) => ({
+        email: d.id,
+        name: String(d.data()?.name || ''),
+        role: d.data()?.role === 'manager' ? 'manager' : 'employee',
+        addedBy: String(d.data()?.addedBy || ''),
+        createdAt: String(d.data()?.createdAt || '')
+      }))
+      .sort((a, b) => a.role.localeCompare(b.role) || a.email.localeCompare(b.email));
+    res.json({ members, adminEmail: AGENCY_ADMIN_EMAIL });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load team members.' });
+  }
+});
+
+app.post('/api/team', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  if (!caller.canManageCafes) {
+    res.status(403).json({ error: 'Only an Admin or Manager can add team members.' });
+    return;
+  }
+
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const name = String(req.body?.name || '').trim().slice(0, 80);
+  const role = String(req.body?.role || '').trim().toLowerCase();
+
+  if (!email || email.length > 320 || !EMAIL_PATTERN.test(email)) {
+    res.status(400).json({ error: 'Please enter a valid Google email address.' });
+    return;
+  }
+  if (email === AGENCY_ADMIN_EMAIL) {
+    res.status(400).json({ error: 'That email is already the primary Admin.' });
+    return;
+  }
+  if (role !== 'manager' && role !== 'employee') {
+    res.status(400).json({ error: 'Role must be manager or employee.' });
+    return;
+  }
+  if (role === 'manager' && !caller.isAdmin) {
+    res.status(403).json({ error: 'Only the Admin can add or promote Managers.' });
+    return;
+  }
+
+  try {
+    const docRef = adminDb.collection('agency_members').doc(email);
+    const existing = await docRef.get();
+    if (existing.exists && existing.data()?.role === 'manager' && !caller.isAdmin) {
+      res.status(403).json({ error: 'Only the Admin can change a Manager account.' });
+      return;
+    }
+    const member = {
+      email,
+      name: name || email.split('@')[0],
+      role,
+      addedBy: caller.email || '',
+      createdAt: new Date().toISOString()
+    };
+    await docRef.set(member);
+    res.status(201).json({ member });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to save team member.' });
+  }
+});
+
+app.delete('/api/team/:email', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  if (!caller.canManageCafes) {
+    res.status(403).json({ error: 'Only an Admin or Manager can remove team members.' });
+    return;
+  }
+
+  const email = decodeURIComponent(String(req.params.email || '')).trim().toLowerCase();
+  if (!email || !EMAIL_PATTERN.test(email)) {
+    res.status(400).json({ error: 'Invalid email address.' });
+    return;
+  }
+  if (email === AGENCY_ADMIN_EMAIL) {
+    res.status(400).json({ error: 'The primary Admin cannot be removed.' });
+    return;
+  }
+
+  try {
+    const docRef = adminDb.collection('agency_members').doc(email);
+    const existing = await docRef.get();
+    if (!existing.exists) {
+      res.status(404).json({ error: 'Team member not found.' });
+      return;
+    }
+    if (existing.data()?.role === 'manager' && !caller.isAdmin) {
+      res.status(403).json({ error: 'Only the Admin can remove a Manager.' });
+      return;
+    }
+    await docRef.delete();
+    res.json({ ok: true, email });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to remove team member.' });
+  }
+});
+
+async function deleteQueryInBatches(colName, cafeId) {
+  const snap = await adminDb.collection(colName).where('cafeId', '==', cafeId).get();
+  if (snap.empty) return 0;
+  let deleted = 0;
+  const docs = snap.docs;
+  for (let i = 0; i < docs.length; i += 400) {
+    const batch = adminDb.batch();
+    for (const d of docs.slice(i, i + 400)) {
+      batch.delete(d.ref);
+      deleted += 1;
+    }
+    await batch.commit();
+  }
+  return deleted;
+}
+
+app.delete('/api/cafes/:cafeId', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  if (!caller.canManageCafes) {
+    res.status(403).json({ error: 'Only an Admin or Manager can delete cafes.' });
+    return;
+  }
+
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafe id.' });
+    return;
+  }
+
+  try {
+    const cafeRef = adminDb.collection('cafes').doc(cafeId);
+    const cafeSnap = await cafeRef.get();
+    if (!cafeSnap.exists) {
+      res.status(404).json({ error: 'Cafe not found.' });
+      return;
+    }
+
+    const [customers, messages, visits, coupons] = await Promise.all([
+      deleteQueryInBatches('customers', cafeId),
+      deleteQueryInBatches('messages', cafeId),
+      deleteQueryInBatches('visits', cafeId),
+      deleteQueryInBatches('coupons', cafeId)
+    ]);
+    await cafeRef.delete();
+
+    res.json({
+      ok: true,
+      deletedCounts: { cafe: 1, customers, messages, visits, coupons }
+    });
+  } catch (err) {
+    console.error('Failed to delete cafe:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Failed to delete cafe and its records.' });
   }
 });
 
