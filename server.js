@@ -33,7 +33,16 @@ const PORT = Number(process.env.PORT) || 8080;
 const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '1mb' }));
+app.use(
+  express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      if (req.originalUrl && req.originalUrl.startsWith('/api/webhooks/whatsapp/')) {
+        req.rawBody = Buffer.from(buf);
+      }
+    }
+  })
+);
 
 const EMAIL_PATTERN = /^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/;
 
@@ -1222,22 +1231,495 @@ app.delete('/api/cafes/:cafeId', async (req, res) => {
     }
 
     await otpRef.delete();
-    const [customers, messages, visits, coupons] = await Promise.all([
+    const [customers, messages, visits, coupons, webhookEvents] = await Promise.all([
       deleteQueryInBatches('customers', cafeId),
       deleteQueryInBatches('messages', cafeId),
       deleteQueryInBatches('visits', cafeId),
-      deleteQueryInBatches('coupons', cafeId)
+      deleteQueryInBatches('coupons', cafeId),
+      deleteQueryInBatches('whatsapp_webhook_events', cafeId)
     ]);
+    await adminDb.collection('cafe_meta_configs').doc(cafeId).delete().catch(() => {});
     await cafeRef.delete();
 
     res.json({
       ok: true,
       approvedBy: otpData.approverEmail || caller.email,
-      deletedCounts: { cafe: 1, customers, messages, visits, coupons }
+      deletedCounts: { cafe: 1, customers, messages, visits, coupons, webhookEvents }
     });
   } catch (err) {
     console.error('Failed to delete cafe:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Failed to delete cafe and its records.' });
+  }
+});
+
+// ==================== PER-CAFE META APP / WHATSAPP WEBHOOKS (OPTION 2) ====================
+
+const META_NUMERIC_ID_PATTERN = /^\d{5,32}$/;
+const VERIFY_TOKEN_PATTERN = /^[a-zA-Z0-9._-]{8,128}$/;
+const HOST_HEADER_PATTERN = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+
+function buildPublicBaseUrl(req) {
+  const configured = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured;
+  }
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const proto = forwardedProto === 'https' || forwardedProto === 'http' ? forwardedProto : req.protocol || 'https';
+  const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+    .split(',')[0]
+    .trim();
+  const hostValue = HOST_HEADER_PATTERN.test(rawHost) ? rawHost : 'sugarrocktech.cloud.run';
+  return `${proto}://${hostValue}`;
+}
+
+function safeEqualString(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length === 0 || b.length === 0) {
+    return false;
+  }
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
+  if (!Buffer.isBuffer(rawBody) || !appSecret || typeof signatureHeader !== 'string') {
+    return false;
+  }
+  if (!signatureHeader.startsWith('sha256=')) {
+    return false;
+  }
+  const expected =
+    'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
+  return safeEqualString(expected, signatureHeader.trim());
+}
+
+function generateVerifyToken() {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+function truncateText(val, maxLen) {
+  return String(val ?? '').slice(0, maxLen);
+}
+
+function makeWebhookEventId(cafeId, type, waMessageId, extraKey = '') {
+  const seed = `${cafeId}:${type}:${waMessageId || 'unknown'}:${extraKey}`;
+  return crypto.createHash('sha256').update(seed).digest('hex').slice(0, 40);
+}
+
+async function loadAuthorizedCafeMetaDoc(cafeId, caller, res) {
+  const cafeSnap = await adminDb.collection('cafes').doc(cafeId).get();
+  if (!cafeSnap.exists) {
+    res.status(404).json({ error: 'Cafe not found.' });
+    return null;
+  }
+  const cafeData = cafeSnap.data() || {};
+  if (!canAccessCafeData(caller, cafeData)) {
+    res.status(403).json({ error: 'Forbidden: you do not have access to this cafe.' });
+    return null;
+  }
+  return cafeData;
+}
+
+async function loadOrCreateCafeMetaConfig(cafeId) {
+  const ref = adminDb.collection('cafe_meta_configs').doc(cafeId);
+  const snap = await ref.get();
+  const now = new Date().toISOString();
+  if (!snap.exists) {
+    const initial = {
+      cafeId,
+      verifyToken: generateVerifyToken(),
+      appId: '',
+      phoneNumberId: '',
+      wabaId: '',
+      appSecret: '',
+      accessToken: '',
+      lastVerifiedAt: null,
+      lastEventAt: null,
+      lastEventType: null,
+      lastPhoneNumberId: null,
+      lastWabaId: null,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: null
+    };
+    await ref.set(initial);
+    return initial;
+  }
+  const data = snap.data() || {};
+  if (!data.verifyToken) {
+    data.verifyToken = generateVerifyToken();
+    data.updatedAt = now;
+    await ref.set({ verifyToken: data.verifyToken, updatedAt: now }, { merge: true });
+  }
+  return data;
+}
+
+async function listRecentWebhookEvents(cafeId, limitCount = 10) {
+  const snap = await adminDb
+    .collection('whatsapp_webhook_events')
+    .where('cafeId', '==', cafeId)
+    .get();
+  return snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => String(b.receivedAt || '').localeCompare(String(a.receivedAt || '')))
+    .slice(0, limitCount);
+}
+
+function serializeCafeMetaConfig(cafeId, cfg, req, recentEvents = []) {
+  return {
+    cafeId,
+    callbackUrl: `${buildPublicBaseUrl(req)}/api/webhooks/whatsapp/${encodeURIComponent(cafeId)}`,
+    verifyToken: String(cfg.verifyToken || ''),
+    appId: String(cfg.appId || ''),
+    phoneNumberId: String(cfg.phoneNumberId || ''),
+    wabaId: String(cfg.wabaId || ''),
+    hasAppSecret: Boolean(cfg.appSecret),
+    hasAccessToken: Boolean(cfg.accessToken),
+    lastVerifiedAt: cfg.lastVerifiedAt || null,
+    lastEventAt: cfg.lastEventAt || null,
+    lastEventType: cfg.lastEventType || null,
+    lastPhoneNumberId: cfg.lastPhoneNumberId || null,
+    lastWabaId: cfg.lastWabaId || null,
+    updatedAt: cfg.updatedAt || null,
+    updatedBy: cfg.updatedBy || null,
+    recentEvents
+  };
+}
+
+function extractWhatsAppWebhookEvents(cafeId, payload) {
+  const events = [];
+  if (!payload || payload.object !== 'whatsapp_business_account' || !Array.isArray(payload.entry)) {
+    return events;
+  }
+  const receivedAt = new Date().toISOString();
+
+  for (const entry of payload.entry) {
+    const wabaId = truncateText(entry?.id || '', 64);
+    const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+    for (const change of changes) {
+      if (change?.field && change.field !== 'messages') continue;
+      const value = change?.value || {};
+      const phoneNumberId = truncateText(value?.metadata?.phone_number_id || '', 64);
+      const contactsByWaId = new Map();
+      if (Array.isArray(value?.contacts)) {
+        for (const c of value.contacts) {
+          if (c?.wa_id) {
+            contactsByWaId.set(String(c.wa_id), truncateText(c?.profile?.name || '', 80));
+          }
+        }
+      }
+
+      if (Array.isArray(value?.messages)) {
+        for (const msg of value.messages) {
+          const waMessageId = truncateText(msg?.id || '', 128);
+          const from = truncateText(msg?.from || '', 32);
+          const messageType = truncateText(msg?.type || 'unknown', 32);
+          let textBody = '';
+          if (messageType === 'text') {
+            textBody = truncateText(msg?.text?.body || '', 500);
+          } else if (messageType === 'button') {
+            textBody = truncateText(msg?.button?.text || '', 200);
+          } else if (messageType === 'interactive') {
+            textBody = truncateText(
+              msg?.interactive?.button_reply?.title || msg?.interactive?.list_reply?.title || '',
+              200
+            );
+          }
+          const eventId = makeWebhookEventId(cafeId, 'message', waMessageId, String(msg?.timestamp || receivedAt));
+          events.push({
+            eventId,
+            cafeId,
+            type: 'message',
+            waMessageId,
+            wabaId,
+            phoneNumberId,
+            from,
+            profileName: contactsByWaId.get(from) || '',
+            messageType,
+            textBody,
+            eventTimestamp: truncateText(msg?.timestamp || '', 32),
+            receivedAt
+          });
+        }
+      }
+
+      if (Array.isArray(value?.statuses)) {
+        for (const st of value.statuses) {
+          const waMessageId = truncateText(st?.id || '', 128);
+          const status = truncateText(st?.status || '', 32);
+          const firstErr = Array.isArray(st?.errors) && st.errors[0] ? st.errors[0] : null;
+          const eventId = makeWebhookEventId(cafeId, 'status', waMessageId, `${status}:${st?.timestamp || ''}`);
+          events.push({
+            eventId,
+            cafeId,
+            type: 'status',
+            waMessageId,
+            wabaId,
+            phoneNumberId,
+            recipientId: truncateText(st?.recipient_id || '', 32),
+            status,
+            errorCode: firstErr ? Number(firstErr.code || 0) : 0,
+            errorTitle: firstErr ? truncateText(firstErr.title || firstErr.message || '', 200) : '',
+            eventTimestamp: truncateText(st?.timestamp || '', 32),
+            receivedAt
+          });
+        }
+      }
+    }
+  }
+  return events;
+}
+
+// Meta App Dashboard verification challenge (GET)
+app.get('/api/webhooks/whatsapp/:cafeId', async (req, res) => {
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).send('Invalid cafeId');
+    return;
+  }
+
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  if (
+    typeof mode !== 'string' ||
+    mode !== 'subscribe' ||
+    typeof token !== 'string' ||
+    typeof challenge !== 'string' ||
+    challenge.length === 0 ||
+    challenge.length > 512
+  ) {
+    res.status(400).send('Invalid verification parameters');
+    return;
+  }
+
+  try {
+    const cfgRef = adminDb.collection('cafe_meta_configs').doc(cafeId);
+    const snap = await cfgRef.get();
+    if (!snap.exists) {
+      res.status(404).send('Webhook not configured');
+      return;
+    }
+    const cfg = snap.data() || {};
+    if (!cfg.verifyToken || !safeEqualString(token, String(cfg.verifyToken))) {
+      res.status(403).send('Verify token mismatch');
+      return;
+    }
+
+    await cfgRef
+      .set({ lastVerifiedAt: new Date().toISOString() }, { merge: true })
+      .catch((err) => console.error('Failed to record webhook verification time:', err));
+
+    res.status(200).type('text/plain').send(challenge);
+  } catch (err) {
+    console.error('Webhook verification failed:', err instanceof Error ? err.message : err);
+    res.status(500).send('Verification error');
+  }
+});
+
+// Meta WhatsApp incoming events (POST) — requires valid X-Hub-Signature-256 with the cafe's App Secret
+app.post('/api/webhooks/whatsapp/:cafeId', async (req, res) => {
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafeId' });
+    return;
+  }
+
+  try {
+    const cfgRef = adminDb.collection('cafe_meta_configs').doc(cafeId);
+    const snap = await cfgRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ error: 'Webhook not configured for this cafe.' });
+      return;
+    }
+    const cfg = snap.data() || {};
+    const appSecret = String(cfg.appSecret || '');
+    if (!appSecret) {
+      res.status(403).json({ error: 'Meta App Secret is not configured for this cafe.' });
+      return;
+    }
+
+    const signatureHeader = req.get('x-hub-signature-256');
+    if (!verifyMetaSignature(req.rawBody, signatureHeader, appSecret)) {
+      res.status(403).json({ error: 'Invalid X-Hub-Signature-256 signature.' });
+      return;
+    }
+
+    const events = extractWhatsAppWebhookEvents(cafeId, req.body).slice(0, 100);
+    if (events.length > 0) {
+      const batch = adminDb.batch();
+      for (const evt of events) {
+        const ref = adminDb.collection('whatsapp_webhook_events').doc(evt.eventId);
+        batch.set(ref, evt, { merge: true });
+      }
+      const latest = events[events.length - 1];
+      batch.set(
+        cfgRef,
+        {
+          lastEventAt: latest.receivedAt,
+          lastEventType: latest.type === 'message' ? 'message' : `status:${latest.status || 'update'}`,
+          lastPhoneNumberId: latest.phoneNumberId || cfg.lastPhoneNumberId || null,
+          lastWabaId: latest.wabaId || cfg.lastWabaId || null
+        },
+        { merge: true }
+      );
+      await batch.commit();
+    } else {
+      await cfgRef.set(
+        { lastEventAt: new Date().toISOString(), lastEventType: 'ping' },
+        { merge: true }
+      );
+    }
+
+    res.status(200).json({ ok: true, processed: events.length });
+  } catch (err) {
+    console.error('Webhook processing failed:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Failed to process webhook event.' });
+  }
+});
+
+// Get per-cafe Meta App webhook setup (never returns appSecret or accessToken)
+app.get('/api/cafes/:cafeId/whatsapp-config', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafe id.' });
+    return;
+  }
+
+  try {
+    const cafeData = await loadAuthorizedCafeMetaDoc(cafeId, caller, res);
+    if (!cafeData) return;
+    const [cfg, recentEvents] = await Promise.all([
+      loadOrCreateCafeMetaConfig(cafeId),
+      listRecentWebhookEvents(cafeId, 10)
+    ]);
+    res.json(serializeCafeMetaConfig(cafeId, cfg, req, recentEvents));
+  } catch (err) {
+    console.error('Failed to load WhatsApp webhook config:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Failed to load Meta webhook settings.' });
+  }
+});
+
+// Save/update per-cafe Meta App credentials and IDs (write-only secrets)
+app.put('/api/cafes/:cafeId/whatsapp-config', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafe id.' });
+    return;
+  }
+
+  try {
+    const cafeData = await loadAuthorizedCafeMetaDoc(cafeId, caller, res);
+    if (!cafeData) return;
+    const current = await loadOrCreateCafeMetaConfig(cafeId);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+
+    const next = { ...current };
+
+    for (const field of ['appId', 'phoneNumberId', 'wabaId']) {
+      if (field in body) {
+        const val = String(body[field] ?? '').trim();
+        if (val && !META_NUMERIC_ID_PATTERN.test(val)) {
+          res.status(400).json({ error: `${field} must be a numeric Meta ID (5–32 digits).` });
+          return;
+        }
+        next[field] = val;
+      }
+    }
+
+    if ('verifyToken' in body && String(body.verifyToken ?? '').trim() !== '') {
+      const customToken = String(body.verifyToken).trim();
+      if (!VERIFY_TOKEN_PATTERN.test(customToken)) {
+        res.status(400).json({
+          error: 'Verify Token must be 8–128 characters using letters, numbers, ".", "_", or "-".'
+        });
+        return;
+      }
+      if (customToken !== current.verifyToken) {
+        next.verifyToken = customToken;
+        next.lastVerifiedAt = null;
+      }
+    }
+
+    if (body.clearAppSecret === true) {
+      next.appSecret = '';
+    } else if (typeof body.appSecret === 'string' && body.appSecret.trim() !== '') {
+      const secret = body.appSecret.trim();
+      if (secret.length < 16 || secret.length > 128) {
+        res.status(400).json({ error: 'Meta App Secret must be between 16 and 128 characters.' });
+        return;
+      }
+      next.appSecret = secret;
+    }
+
+    if (body.clearAccessToken === true) {
+      next.accessToken = '';
+    } else if (typeof body.accessToken === 'string' && body.accessToken.trim() !== '') {
+      const tok = body.accessToken.trim();
+      if (tok.length < 20 || tok.length > 1024) {
+        res.status(400).json({ error: 'WhatsApp Access Token length looks invalid.' });
+        return;
+      }
+      next.accessToken = tok;
+    }
+
+    next.cafeId = cafeId;
+    next.updatedAt = new Date().toISOString();
+    next.updatedBy = caller.email;
+
+    await adminDb.collection('cafe_meta_configs').doc(cafeId).set(next, { merge: true });
+    const recentEvents = await listRecentWebhookEvents(cafeId, 10);
+    res.json(serializeCafeMetaConfig(cafeId, next, req, recentEvents));
+  } catch (err) {
+    console.error('Failed to save WhatsApp webhook config:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Failed to save Meta webhook settings.' });
+  }
+});
+
+// Rotate a cafe's Verify Token
+app.post('/api/cafes/:cafeId/whatsapp-config/rotate-verify-token', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafe id.' });
+    return;
+  }
+
+  try {
+    const cafeData = await loadAuthorizedCafeMetaDoc(cafeId, caller, res);
+    if (!cafeData) return;
+    const current = await loadOrCreateCafeMetaConfig(cafeId);
+    const updated = {
+      ...current,
+      verifyToken: generateVerifyToken(),
+      lastVerifiedAt: null,
+      updatedAt: new Date().toISOString(),
+      updatedBy: caller.email
+    };
+    await adminDb.collection('cafe_meta_configs').doc(cafeId).set(updated, { merge: true });
+    const recentEvents = await listRecentWebhookEvents(cafeId, 10);
+    res.json(serializeCafeMetaConfig(cafeId, updated, req, recentEvents));
+  } catch (err) {
+    console.error('Failed to rotate verify token:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Failed to rotate Verify Token.' });
   }
 });
 

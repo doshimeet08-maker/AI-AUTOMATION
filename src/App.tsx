@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AiChatWidget from './AiChatWidget';
 import CustomerImportPanel from './CustomerImportPanel';
+import { MetaWebhookPanel } from './MetaWebhookPanel';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -4247,6 +4248,7 @@ export default function App() {
                 )}
               </div>
           </div>
+          <MetaWebhookPanel cafe={activeCafe} user={user} />
         </>
       )}
 
