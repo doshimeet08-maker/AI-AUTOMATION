@@ -1257,6 +1257,193 @@ app.delete('/api/cafes/:cafeId', async (req, res) => {
 const META_NUMERIC_ID_PATTERN = /^\d{5,32}$/;
 const VERIFY_TOKEN_PATTERN = /^[a-zA-Z0-9._-]{8,128}$/;
 const HOST_HEADER_PATTERN = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+const META_TEMPLATE_NAME_PATTERN = /^[a-z0-9_]{1,512}$/;
+const META_LANG_CODE_PATTERN = /^[a-z]{2}(?:_[A-Z]{2})?$/;
+const META_GRAPH_VERSION = /^v\d{2}\.\d$/.test(String(process.env.META_GRAPH_API_VERSION || '').trim())
+  ? String(process.env.META_GRAPH_API_VERSION).trim()
+  : 'v22.0';
+
+const WA_STATUS_RANK = {
+  failed: 0,
+  queued: 1,
+  sent: 2,
+  delivered: 3,
+  read: 4
+};
+
+function normalizeWhatsAppRecipient(rawPhone, defaultCountryCode = '91') {
+  const digits = String(rawPhone || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return `${defaultCountryCode}${digits.slice(1)}`;
+  }
+  if (digits.length === 10) {
+    return `${defaultCountryCode}${digits}`;
+  }
+  if (digits.length >= 11 && digits.length <= 15) {
+    return digits;
+  }
+  return '';
+}
+
+function parseFlatDiscountInrServer(text) {
+  const str = String(text || '');
+  const m =
+    str.match(/(?:₹|rs\.?|inr)\s*(\d{1,6})/i) ||
+    str.match(/flat\s*(\d{1,6})\s*off/i);
+  if (!m) return 0;
+  const val = Number(m[1]);
+  return Number.isFinite(val) && val > 0 && val <= 1000000 ? val : 0;
+}
+
+function sanitizeTemplateParamText(text) {
+  return String(text || '')
+    .replace(/[\r\n\t]+/g, ' — ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, 1024);
+}
+
+function extractMetaError(payload, fallbackMessage) {
+  const err = payload && typeof payload === 'object' ? payload.error : null;
+  if (!err || typeof err !== 'object') {
+    return { code: 0, message: fallbackMessage };
+  }
+  const code = Number(err.code || 0);
+  const subcode = err.error_subcode ? ` (subcode ${err.error_subcode})` : '';
+  const details =
+    err.error_data && typeof err.error_data.details === 'string'
+      ? ` — ${err.error_data.details}`
+      : '';
+  const msg = String(err.message || fallbackMessage);
+  return {
+    code,
+    message: truncateText(`${msg}${subcode}${details}`, 400)
+  };
+}
+
+async function sendViaMetaCloudApi({
+  phoneNumberId,
+  accessToken,
+  to,
+  mode,
+  textBody,
+  templateName,
+  templateLanguage,
+  templateParamMode
+}) {
+  const cleanPhoneId = String(phoneNumberId || '').trim();
+  const cleanToken = String(accessToken || '').trim();
+  const cleanTo = normalizeWhatsAppRecipient(to);
+  if (!META_NUMERIC_ID_PATTERN.test(cleanPhoneId)) {
+    return { ok: false, httpStatus: 400, errorCode: 0, errorMessage: 'Invalid Meta Phone Number ID.' };
+  }
+  if (!cleanToken) {
+    return { ok: false, httpStatus: 400, errorCode: 0, errorMessage: 'Permanent Access Token is missing.' };
+  }
+  if (!cleanTo) {
+    return { ok: false, httpStatus: 400, errorCode: 0, errorMessage: 'Invalid recipient WhatsApp phone number.' };
+  }
+
+  let bodyPayload;
+  if (mode === 'text') {
+    const cleanText = String(textBody || '').trim().slice(0, 4096);
+    if (!cleanText) {
+      return { ok: false, httpStatus: 400, errorCode: 0, errorMessage: 'Message text cannot be empty.' };
+    }
+    bodyPayload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: cleanTo,
+      type: 'text',
+      text: {
+        preview_url: false,
+        body: cleanText
+      }
+    };
+  } else {
+    const cleanTemplate = String(templateName || '').trim().toLowerCase();
+    const cleanLang = META_LANG_CODE_PATTERN.test(String(templateLanguage || '').trim())
+      ? String(templateLanguage).trim()
+      : 'en_US';
+    if (!META_TEMPLATE_NAME_PATTERN.test(cleanTemplate)) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        errorCode: 0,
+        errorMessage: 'Template name must use lowercase letters, numbers, and underscores only.'
+      };
+    }
+    const templateObj = {
+      name: cleanTemplate,
+      language: { code: cleanLang }
+    };
+    if (templateParamMode === 'single_body' && cleanTemplate !== 'hello_world') {
+      const paramText = sanitizeTemplateParamText(textBody);
+      if (paramText) {
+        templateObj.components = [
+          {
+            type: 'body',
+            parameters: [{ type: 'text', text: paramText }]
+          }
+        ];
+      }
+    }
+    bodyPayload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: cleanTo,
+      type: 'template',
+      template: templateObj
+    };
+  }
+
+  const endpoint = `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(cleanPhoneId)}/messages`;
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(bodyPayload),
+      signal: AbortSignal.timeout(15000)
+    });
+    const text = await response.text();
+    let parsed = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!response.ok) {
+      const metaErr = extractMetaError(parsed, `Meta Graph API returned HTTP ${response.status}.`);
+      return {
+        ok: false,
+        httpStatus: response.status,
+        errorCode: metaErr.code,
+        errorMessage: metaErr.message
+      };
+    }
+    const waMessageId =
+      Array.isArray(parsed?.messages) && parsed.messages[0]?.id
+        ? String(parsed.messages[0].id)
+        : '';
+    return {
+      ok: true,
+      httpStatus: response.status,
+      waMessageId,
+      to: cleanTo
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: 502,
+      errorCode: 0,
+      errorMessage: err instanceof Error ? err.message : 'Failed to reach Meta WhatsApp API.'
+    };
+  }
+}
 
 function buildPublicBaseUrl(req) {
   const configured = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
@@ -1336,6 +1523,10 @@ async function loadOrCreateCafeMetaConfig(cafeId) {
       wabaId: '',
       appSecret: '',
       accessToken: '',
+      defaultSendMode: 'template',
+      defaultTemplateName: '',
+      defaultTemplateLanguage: 'en_US',
+      defaultTemplateParamMode: 'single_body',
       lastVerifiedAt: null,
       lastEventAt: null,
       lastEventType: null,
@@ -1369,15 +1560,32 @@ async function listRecentWebhookEvents(cafeId, limitCount = 10) {
 }
 
 function serializeCafeMetaConfig(cafeId, cfg, req, recentEvents = []) {
+  const cleanPhoneId = String(cfg.phoneNumberId || '').trim();
+  const hasToken = Boolean(String(cfg.accessToken || '').trim());
+  const defaultTemplateName = String(cfg.defaultTemplateName || '').trim();
+  const defaultTemplateLanguage = META_LANG_CODE_PATTERN.test(
+    String(cfg.defaultTemplateLanguage || '').trim()
+  )
+    ? String(cfg.defaultTemplateLanguage).trim()
+    : 'en_US';
+  const defaultSendMode =
+    cfg.defaultSendMode === 'text' ? 'text' : 'template';
+  const defaultTemplateParamMode =
+    cfg.defaultTemplateParamMode === 'none' ? 'none' : 'single_body';
   return {
     cafeId,
     callbackUrl: `${buildPublicBaseUrl(req)}/api/webhooks/whatsapp/${encodeURIComponent(cafeId)}`,
     verifyToken: String(cfg.verifyToken || ''),
     appId: String(cfg.appId || ''),
-    phoneNumberId: String(cfg.phoneNumberId || ''),
+    phoneNumberId: cleanPhoneId,
     wabaId: String(cfg.wabaId || ''),
-    hasAppSecret: Boolean(cfg.appSecret),
-    hasAccessToken: Boolean(cfg.accessToken),
+    hasAppSecret: Boolean(String(cfg.appSecret || '').trim()),
+    hasAccessToken: hasToken,
+    canSendOutbound: Boolean(cleanPhoneId && hasToken),
+    defaultSendMode,
+    defaultTemplateName,
+    defaultTemplateLanguage,
+    defaultTemplateParamMode,
     lastVerifiedAt: cfg.lastVerifiedAt || null,
     lastEventAt: cfg.lastEventAt || null,
     lastEventType: cfg.lastEventType || null,
@@ -1568,6 +1776,40 @@ app.post('/api/webhooks/whatsapp/:cafeId', async (req, res) => {
         { merge: true }
       );
       await batch.commit();
+
+      // Best-effort delivery receipt sync back to outbound messages
+      const statusEvents = events.filter((e) => e.type === 'status' && e.waMessageId && e.status);
+      for (const st of statusEvents.slice(0, 25)) {
+        try {
+          const normalizedStatus = ['sent', 'delivered', 'read', 'failed'].includes(st.status)
+            ? st.status
+            : '';
+          if (!normalizedStatus) continue;
+          const msgSnap = await adminDb
+            .collection('messages')
+            .where('cafeId', '==', cafeId)
+            .where('waMessageId', '==', st.waMessageId)
+            .limit(1)
+            .get();
+          if (msgSnap.empty) continue;
+          const msgDoc = msgSnap.docs[0];
+          const existingStatus = String(msgDoc.data()?.deliveryStatus || '');
+          const currentRank = WA_STATUS_RANK[existingStatus] ?? -1;
+          const nextRank = WA_STATUS_RANK[normalizedStatus] ?? -1;
+          if (normalizedStatus === 'failed' || nextRank >= currentRank) {
+            const updatePatch = {
+              deliveryStatus: normalizedStatus,
+              deliveryUpdatedAt: st.receivedAt
+            };
+            if (normalizedStatus === 'failed') {
+              updatePatch.deliveryError = st.errorTitle || `Meta status failed (code ${st.errorCode || 0})`;
+            }
+            await msgDoc.ref.set(updatePatch, { merge: true });
+          }
+        } catch (syncErr) {
+          console.error('Status sync failed:', syncErr instanceof Error ? syncErr.message : syncErr);
+        }
+      }
     } else {
       await cfgRef.set(
         { lastEventAt: new Date().toISOString(), lastEventType: 'ping' },
@@ -1639,6 +1881,46 @@ app.put('/api/cafes/:cafeId/whatsapp-config', async (req, res) => {
         }
         next[field] = val;
       }
+    }
+
+    if ('defaultSendMode' in body) {
+      const modeVal = String(body.defaultSendMode || '').trim().toLowerCase();
+      if (modeVal !== 'template' && modeVal !== 'text') {
+        res.status(400).json({ error: 'defaultSendMode must be "template" or "text".' });
+        return;
+      }
+      next.defaultSendMode = modeVal;
+    }
+
+    if ('defaultTemplateName' in body) {
+      const tpl = String(body.defaultTemplateName ?? '').trim().toLowerCase();
+      if (tpl && !META_TEMPLATE_NAME_PATTERN.test(tpl)) {
+        res.status(400).json({
+          error: 'Template Name must use only lowercase letters, numbers, and underscores.'
+        });
+        return;
+      }
+      next.defaultTemplateName = tpl;
+    }
+
+    if ('defaultTemplateLanguage' in body) {
+      const lang = String(body.defaultTemplateLanguage ?? '').trim() || 'en_US';
+      if (!META_LANG_CODE_PATTERN.test(lang)) {
+        res.status(400).json({
+          error: 'Template Language must look like "en_US", "en", or "hi_IN".'
+        });
+        return;
+      }
+      next.defaultTemplateLanguage = lang;
+    }
+
+    if ('defaultTemplateParamMode' in body) {
+      const pMode = String(body.defaultTemplateParamMode || '').trim();
+      if (pMode !== 'single_body' && pMode !== 'none') {
+        res.status(400).json({ error: 'defaultTemplateParamMode must be "single_body" or "none".' });
+        return;
+      }
+      next.defaultTemplateParamMode = pMode;
     }
 
     if ('verifyToken' in body && String(body.verifyToken ?? '').trim() !== '') {
@@ -1720,6 +2002,396 @@ app.post('/api/cafes/:cafeId/whatsapp-config/rotate-verify-token', async (req, r
   } catch (err) {
     console.error('Failed to rotate verify token:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Failed to rotate Verify Token.' });
+  }
+});
+
+// Check a cafe's saved Meta Access Token and Phone Number ID live against Graph API
+app.post('/api/cafes/:cafeId/whatsapp/verify-phone', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafe id.' });
+    return;
+  }
+
+  try {
+    const cafeData = await loadAuthorizedCafeMetaDoc(cafeId, caller, res);
+    if (!cafeData) return;
+    const cfg = await loadOrCreateCafeMetaConfig(cafeId);
+    const cleanPhoneId = String(cfg.phoneNumberId || '').trim();
+    const cleanToken = String(cfg.accessToken || '').trim();
+    if (!cleanPhoneId || !cleanToken) {
+      res.status(400).json({
+        error: 'Save both Phone Number ID and Permanent Access Token first.'
+      });
+      return;
+    }
+    const url =
+      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(cleanPhoneId)}` +
+      '?fields=verified_name,display_phone_number,quality_rating,code_verification_status,name_status,messaging_limit_tier';
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${cleanToken}` },
+      signal: AbortSignal.timeout(12000)
+    });
+    const text = await response.text();
+    let parsed = {};
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = {};
+    }
+    if (!response.ok) {
+      const metaErr = extractMetaError(parsed, `Meta Graph API returned HTTP ${response.status}.`);
+      res.status(response.status === 401 ? 400 : 502).json({
+        ok: false,
+        errorCode: metaErr.code,
+        error: metaErr.message
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      verifiedName: String(parsed.verified_name || ''),
+      displayPhoneNumber: String(parsed.display_phone_number || ''),
+      qualityRating: String(parsed.quality_rating || ''),
+      codeVerificationStatus: String(parsed.code_verification_status || ''),
+      nameStatus: String(parsed.name_status || ''),
+      messagingLimitTier: String(parsed.messaging_limit_tier || '')
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to verify phone with Meta.'
+    });
+  }
+});
+
+// Send a single test WhatsApp message (does NOT write fake customers/coupons/sales)
+app.post('/api/cafes/:cafeId/whatsapp/test', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafe id.' });
+    return;
+  }
+
+  try {
+    const cafeData = await loadAuthorizedCafeMetaDoc(cafeId, caller, res);
+    if (!cafeData) return;
+    const cfg = await loadOrCreateCafeMetaConfig(cafeId);
+    const cleanPhoneId = String(cfg.phoneNumberId || '').trim();
+    const cleanToken = String(cfg.accessToken || '').trim();
+    if (!cleanPhoneId || !cleanToken) {
+      res.status(400).json({
+        code: 'META_NOT_CONFIGURED',
+        error: 'Save both Phone Number ID and Permanent Access Token before sending a test message.'
+      });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const to = normalizeWhatsAppRecipient(body.to);
+    if (!to) {
+      res.status(400).json({ error: 'Enter a valid 10-digit WhatsApp number (or full digits with country code).' });
+      return;
+    }
+
+    const mode = body.mode === 'text' ? 'text' : 'template';
+    const templateName = String(body.templateName || cfg.defaultTemplateName || 'hello_world')
+      .trim()
+      .toLowerCase();
+    const templateLanguage = String(body.templateLanguage || cfg.defaultTemplateLanguage || 'en_US').trim();
+    const templateParamMode =
+      body.templateParamMode === 'single_body' || body.templateParamMode === 'none'
+        ? body.templateParamMode
+        : templateName === 'hello_world'
+          ? 'none'
+          : cfg.defaultTemplateParamMode === 'none'
+            ? 'none'
+            : 'single_body';
+    const textBody = String(
+      body.message || `Hello from ${cafeData.name || 'Sugar RockTech'}! Your WhatsApp Cloud API connection is live.`
+    ).trim();
+
+    const result = await sendViaMetaCloudApi({
+      phoneNumberId: cleanPhoneId,
+      accessToken: cleanToken,
+      to,
+      mode,
+      textBody,
+      templateName,
+      templateLanguage,
+      templateParamMode
+    });
+
+    if (!result.ok) {
+      res.status(400).json({
+        ok: false,
+        errorCode: result.errorCode,
+        error: result.errorMessage
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      to: result.to,
+      mode,
+      templateName: mode === 'template' ? templateName : '',
+      waMessageId: result.waMessageId
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to send test WhatsApp message.'
+    });
+  }
+});
+
+// Real outbound campaign sender using the cafe's saved Meta Cloud API credentials
+app.post('/api/cafes/:cafeId/whatsapp/send', async (req, res) => {
+  const { caller, error } = await verifyCaller(req);
+  if (error) {
+    res.status(401).json({ error });
+    return;
+  }
+  const cafeId = String(req.params.cafeId || '').trim();
+  if (!ID_PATTERN.test(cafeId)) {
+    res.status(400).json({ error: 'Invalid cafe id.' });
+    return;
+  }
+
+  try {
+    const cafeData = await loadAuthorizedCafeMetaDoc(cafeId, caller, res);
+    if (!cafeData) return;
+
+    if (!caller.isAgencyStaff && cafeData.status === 'paused') {
+      res.status(403).json({ error: 'This cafe account is paused.' });
+      return;
+    }
+
+    const cfg = await loadOrCreateCafeMetaConfig(cafeId);
+    const cleanPhoneId = String(cfg.phoneNumberId || '').trim();
+    const cleanToken = String(cfg.accessToken || '').trim();
+    if (!cleanPhoneId || !cleanToken) {
+      res.status(400).json({
+        code: 'META_NOT_CONFIGURED',
+        error: `WhatsApp sending isn't set up for ${cafeData.name || 'this café'} yet. Save its Phone Number ID and Permanent Access Token in Meta App Setup below.`
+      });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const campaignName = truncateText(String(body.campaignName || 'Café Offer').trim() || 'Café Offer', 80);
+    const allowedTriggers = ['birthday', 'winback', 'regular', 'festival', 'verification'];
+    const triggerType = allowedTriggers.includes(body.triggerType) ? body.triggerType : 'festival';
+    const category = triggerType === 'verification' ? 'Utility' : 'Marketing';
+    const unitCostInr = category === 'Marketing' ? 0.86 : 0.11;
+    const recipients = Array.isArray(body.recipients) ? body.recipients : [];
+    if (recipients.length === 0) {
+      res.status(400).json({ error: 'No recipients provided.' });
+      return;
+    }
+    if (recipients.length > 100) {
+      res.status(400).json({ error: 'You can send up to 100 WhatsApp messages per batch.' });
+      return;
+    }
+
+    const mode =
+      body.mode === 'text' || body.mode === 'template'
+        ? body.mode
+        : cfg.defaultSendMode === 'text'
+          ? 'text'
+          : 'template';
+    const templateName = String(body.templateName || cfg.defaultTemplateName || '').trim().toLowerCase();
+    const templateLanguage = String(body.templateLanguage || cfg.defaultTemplateLanguage || 'en_US').trim();
+    const templateParamMode =
+      body.templateParamMode === 'none' || body.templateParamMode === 'single_body'
+        ? body.templateParamMode
+        : cfg.defaultTemplateParamMode === 'none'
+          ? 'none'
+          : 'single_body';
+
+    if (mode === 'template' && !META_TEMPLATE_NAME_PATTERN.test(templateName)) {
+      res.status(400).json({
+        code: 'TEMPLATE_REQUIRED',
+        error: `Set a valid approved Meta Template Name for ${cafeData.name || 'this café'} in Meta App Setup (or switch default mode to Free-form Text for 24h replies).`
+      });
+      return;
+    }
+
+    const cafeOwnerId = String(cafeData.ownerId || '').trim();
+    const cafeOwnerEmail = String(cafeData.ownerEmail || '').trim().toLowerCase();
+    const nowIso = new Date().toISOString();
+    const couponTriggerType = triggerType === 'verification' ? 'welcome' : triggerType;
+
+    const results = [];
+    let sentCount = 0;
+    let failedCount = 0;
+    let skippedCount = 0;
+
+    // Deduplicate recipients and validate ownership + opt-in on server
+    const seen = new Set();
+    const workItems = [];
+    for (const r of recipients) {
+      const customerId = String(r?.customerId || '').trim();
+      const msgBody = truncateText(String(r?.body || '').trim(), 500);
+      if (!ID_PATTERN.test(customerId) || !msgBody || seen.has(customerId)) {
+        skippedCount += 1;
+        continue;
+      }
+      seen.add(customerId);
+      workItems.push({ customerId, msgBody });
+    }
+
+    // Load customers in parallel batches
+    const CHUNK = 5;
+    for (let i = 0; i < workItems.length; i += CHUNK) {
+      const slice = workItems.slice(i, i + CHUNK);
+      const snaps = await Promise.all(
+        slice.map((item) => adminDb.collection('customers').doc(item.customerId).get())
+      );
+
+      await Promise.all(
+        slice.map(async (item, idx) => {
+          const snap = snaps[idx];
+          if (!snap.exists) {
+            skippedCount += 1;
+            return;
+          }
+          const cust = snap.data() || {};
+          if (
+            String(cust.cafeId || '') !== cafeId ||
+            String(cust.ownerEmail || '').trim().toLowerCase() !== cafeOwnerEmail ||
+            String(cust.ownerId || '').trim() !== cafeOwnerId
+          ) {
+            skippedCount += 1;
+            return;
+          }
+          if (category === 'Marketing' && cust.optedInWhatsApp !== true) {
+            skippedCount += 1;
+            return;
+          }
+
+          const sendRes = await sendViaMetaCloudApi({
+            phoneNumberId: cleanPhoneId,
+            accessToken: cleanToken,
+            to: cust.phone,
+            mode,
+            textBody: item.msgBody,
+            templateName,
+            templateLanguage,
+            templateParamMode
+          });
+
+          const batch = adminDb.batch();
+          const msgRef = adminDb.collection('messages').doc();
+
+          if (sendRes.ok) {
+            sentCount += 1;
+            batch.set(msgRef, {
+              ownerId: cafeOwnerId,
+              ownerEmail: cafeOwnerEmail,
+              cafeId,
+              customerId: item.customerId,
+              customerName: truncateText(cust.name || 'Guest', 80),
+              loyaltyId: String(cust.loyaltyId || '0000'),
+              category,
+              triggerType,
+              costInr: unitCostInr,
+              body: item.msgBody,
+              createdAt: nowIso,
+              deliveryStatus: 'sent',
+              waMessageId: sendRes.waMessageId,
+              sendMode: mode,
+              templateName: mode === 'template' ? templateName : '',
+              deliveryUpdatedAt: nowIso
+            });
+
+            if (category === 'Marketing') {
+              batch.update(snap.ref, {
+                activeOffer: item.msgBody,
+                offerRedeemed: false
+              });
+              const couponRef = adminDb.collection('coupons').doc();
+              batch.set(couponRef, {
+                ownerId: cafeOwnerId,
+                ownerEmail: cafeOwnerEmail,
+                cafeId,
+                customerId: item.customerId,
+                customerName: truncateText(cust.name || 'Guest', 80),
+                loyaltyId: String(cust.loyaltyId || '0000'),
+                campaignName,
+                triggerType: couponTriggerType,
+                offerText: item.msgBody,
+                discountValueInr: parseFlatDiscountInrServer(item.msgBody),
+                msgCostInr: unitCostInr,
+                status: 'issued',
+                issuedAt: nowIso,
+                redeemedAt: '',
+                redeemedVisitId: '',
+                redeemedBillInr: 0
+              });
+            }
+            results.push({
+              customerId: item.customerId,
+              customerName: String(cust.name || 'Guest'),
+              ok: true,
+              waMessageId: sendRes.waMessageId
+            });
+          } else {
+            failedCount += 1;
+            batch.set(msgRef, {
+              ownerId: cafeOwnerId,
+              ownerEmail: cafeOwnerEmail,
+              cafeId,
+              customerId: item.customerId,
+              customerName: truncateText(cust.name || 'Guest', 80),
+              loyaltyId: String(cust.loyaltyId || '0000'),
+              category,
+              triggerType,
+              costInr: 0,
+              body: item.msgBody,
+              createdAt: nowIso,
+              deliveryStatus: 'failed',
+              deliveryError: truncateText(sendRes.errorMessage, 300),
+              sendMode: mode,
+              templateName: mode === 'template' ? templateName : '',
+              deliveryUpdatedAt: nowIso
+            });
+            results.push({
+              customerId: item.customerId,
+              customerName: String(cust.name || 'Guest'),
+              ok: false,
+              errorCode: sendRes.errorCode,
+              error: sendRes.errorMessage
+            });
+          }
+
+          await batch.commit();
+        })
+      );
+    }
+
+    res.json({
+      ok: sentCount > 0 || failedCount === 0,
+      sentCount,
+      failedCount,
+      skippedCount,
+      estCostInr: Number((sentCount * unitCostInr).toFixed(2)),
+      results: results.slice(0, 50)
+    });
+  } catch (err) {
+    console.error('Failed to send WhatsApp campaign:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Failed to send WhatsApp campaign.' });
   }
 });
 

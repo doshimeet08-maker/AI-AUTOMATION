@@ -25,6 +25,11 @@ interface CafeMetaConfigResponse {
   wabaId: string;
   hasAppSecret: boolean;
   hasAccessToken: boolean;
+  canSendOutbound: boolean;
+  defaultSendMode: 'template' | 'text';
+  defaultTemplateName: string;
+  defaultTemplateLanguage: string;
+  defaultTemplateParamMode: 'single_body' | 'none';
   lastVerifiedAt: string | null;
   lastEventAt: string | null;
   lastEventType: string | null;
@@ -33,6 +38,18 @@ interface CafeMetaConfigResponse {
   updatedAt: string | null;
   updatedBy: string | null;
   recentEvents: WebhookEventItem[];
+}
+
+interface PhoneVerifyResult {
+  ok: boolean;
+  verifiedName?: string;
+  displayPhoneNumber?: string;
+  qualityRating?: string;
+  codeVerificationStatus?: string;
+  nameStatus?: string;
+  messagingLimitTier?: string;
+  error?: string;
+  errorCode?: number;
 }
 
 interface MetaWebhookPanelProps {
@@ -58,21 +75,40 @@ export function MetaWebhookPanel({ cafe, user }: MetaWebhookPanelProps) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
+  const [verifyResult, setVerifyResult] = useState<PhoneVerifyResult | null>(null);
+  const [testNotice, setTestNotice] = useState<string | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
 
   const [appId, setAppId] = useState('');
   const [phoneNumberId, setPhoneNumberId] = useState('');
   const [wabaId, setWabaId] = useState('');
   const [appSecret, setAppSecret] = useState('');
   const [accessToken, setAccessToken] = useState('');
+  const [defaultSendMode, setDefaultSendMode] = useState<'template' | 'text'>('template');
+  const [defaultTemplateName, setDefaultTemplateName] = useState('');
+  const [defaultTemplateLanguage, setDefaultTemplateLanguage] = useState('en_US');
+  const [defaultTemplateParamMode, setDefaultTemplateParamMode] = useState<'single_body' | 'none'>('single_body');
+
+  const [testTo, setTestTo] = useState('');
+  const [testMode, setTestMode] = useState<'template' | 'text'>('template');
+  const [testTemplateName, setTestTemplateName] = useState('hello_world');
+  const [testMessage, setTestMessage] = useState('');
 
   const applyResponse = useCallback((data: CafeMetaConfigResponse) => {
     setConfig(data);
     setAppId(data.appId || '');
     setPhoneNumberId(data.phoneNumberId || '');
     setWabaId(data.wabaId || '');
+    setDefaultSendMode(data.defaultSendMode === 'text' ? 'text' : 'template');
+    setDefaultTemplateName(data.defaultTemplateName || '');
+    setDefaultTemplateLanguage(data.defaultTemplateLanguage || 'en_US');
+    setDefaultTemplateParamMode(data.defaultTemplateParamMode === 'none' ? 'none' : 'single_body');
+    setTestTemplateName(data.defaultTemplateName || 'hello_world');
   }, []);
 
   const loadConfig = useCallback(async () => {
@@ -99,6 +135,9 @@ export function MetaWebhookPanel({ cafe, user }: MetaWebhookPanelProps) {
     setAppSecret('');
     setAccessToken('');
     setNotice(null);
+    setVerifyResult(null);
+    setTestNotice(null);
+    setTestError(null);
     loadConfig();
   }, [loadConfig]);
 
@@ -122,7 +161,11 @@ export function MetaWebhookPanel({ cafe, user }: MetaWebhookPanelProps) {
       const payload: Record<string, string> = {
         appId: appId.trim(),
         phoneNumberId: phoneNumberId.trim(),
-        wabaId: wabaId.trim()
+        wabaId: wabaId.trim(),
+        defaultSendMode,
+        defaultTemplateName: defaultTemplateName.trim().toLowerCase(),
+        defaultTemplateLanguage: defaultTemplateLanguage.trim() || 'en_US',
+        defaultTemplateParamMode
       };
       if (appSecret.trim()) payload.appSecret = appSecret.trim();
       if (accessToken.trim()) payload.accessToken = accessToken.trim();
@@ -142,11 +185,80 @@ export function MetaWebhookPanel({ cafe, user }: MetaWebhookPanelProps) {
       applyResponse(data as CafeMetaConfigResponse);
       setAppSecret('');
       setAccessToken('');
-      setNotice('Meta App webhook settings saved.');
+      setVerifyResult(null);
+      setNotice('Meta WhatsApp settings saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save Meta App settings.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleVerifyPhone() {
+    setVerifying(true);
+    setError(null);
+    setVerifyResult(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch(`/api/cafes/${encodeURIComponent(cafe.id)}/whatsapp/verify-phone`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = (await res.json().catch(() => ({}))) as PhoneVerifyResult;
+      if (!res.ok || !data.ok) {
+        setVerifyResult({
+          ok: false,
+          errorCode: data.errorCode,
+          error: data.error || 'Could not verify token and Phone Number ID with Meta.'
+        });
+        return;
+      }
+      setVerifyResult(data);
+    } catch (err) {
+      setVerifyResult({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Network error verifying with Meta.'
+      });
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  async function handleSendTest(e: React.FormEvent) {
+    e.preventDefault();
+    setTesting(true);
+    setTestNotice(null);
+    setTestError(null);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch(`/api/cafes/${encodeURIComponent(cafe.id)}/whatsapp/test`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          to: testTo.trim(),
+          mode: testMode,
+          templateName: testTemplateName.trim().toLowerCase() || 'hello_world',
+          templateLanguage: defaultTemplateLanguage.trim() || 'en_US',
+          message: testMessage.trim() || undefined
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setTestError(
+          `${data.errorCode ? `[Meta #${data.errorCode}] ` : ''}${data.error || 'Failed to send test WhatsApp message.'}`
+        );
+        return;
+      }
+      setTestNotice(
+        `Sent to +${data.to} via ${data.mode}${data.templateName ? ` (${data.templateName})` : ''}! Message ID: ${data.waMessageId || 'accepted'}`
+      );
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : 'Network error sending test message.');
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -180,13 +292,15 @@ export function MetaWebhookPanel({ cafe, user }: MetaWebhookPanelProps) {
     <div className="card" style={{ marginTop: '16px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
         <div>
-          <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Meta App Webhook Setup (Per-Café)</h2>
+          <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Meta WhatsApp Setup (Per-Café — Send &amp; Receive)</h2>
           <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.82rem' }}>
-            Paste the unique Callback URL and Verify Token below into <strong>{cafe.name}&apos;s</strong> Meta App Dashboard under{' '}
-            <strong>WhatsApp → Configuration → Webhook</strong>.
+            Configure <strong>{cafe.name}&apos;s</strong> Meta Cloud API credentials to send real WhatsApp campaigns and receive delivery receipts &amp; replies.
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className={config?.canSendOutbound ? 'badge badge-success' : 'badge badge-neutral'}>
+            {config?.canSendOutbound ? 'Ready to send' : 'Sending not set up'}
+          </span>
           <span className={config?.lastVerifiedAt ? 'badge badge-success' : 'badge badge-neutral'}>
             {config?.lastVerifiedAt ? 'Webhook verified' : 'Awaiting verification'}
           </span>
@@ -287,7 +401,7 @@ export function MetaWebhookPanel({ cafe, user }: MetaWebhookPanelProps) {
                 />
               </div>
               <div>
-                <label className="field-label" htmlFor={`meta-phoneid-${cafe.id}`}>Phone Number ID</label>
+                <label className="field-label" htmlFor={`meta-phoneid-${cafe.id}`}>Phone Number ID (for sending)</label>
                 <input
                   id={`meta-phoneid-${cafe.id}`}
                   type="text"
@@ -327,7 +441,7 @@ export function MetaWebhookPanel({ cafe, user }: MetaWebhookPanelProps) {
               </div>
               <div>
                 <label className="field-label" htmlFor={`meta-token-${cafe.id}`}>
-                  Permanent Access Token {config.hasAccessToken ? '(saved — leave blank to keep)' : '(optional for sending)'}
+                  Permanent Access Token {config.hasAccessToken ? '(saved — leave blank to keep)' : '(required to send messages)'}
                 </label>
                 <input
                   id={`meta-token-${cafe.id}`}
@@ -341,25 +455,182 @@ export function MetaWebhookPanel({ cafe, user }: MetaWebhookPanelProps) {
               </div>
             </div>
 
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px', marginTop: '12px' }}>
+              <div>
+                <label className="field-label" htmlFor={`meta-sendmode-${cafe.id}`}>Default Campaign Mode</label>
+                <select
+                  id={`meta-sendmode-${cafe.id}`}
+                  value={defaultSendMode}
+                  onChange={(e) => setDefaultSendMode(e.target.value === 'text' ? 'text' : 'template')}
+                  style={{ width: '100%' }}
+                >
+                  <option value="template">Approved Template (recommended)</option>
+                  <option value="text">Free-form Text (24h window only)</option>
+                </select>
+              </div>
+              <div>
+                <label className="field-label" htmlFor={`meta-tplname-${cafe.id}`}>Default Approved Template Name</label>
+                <input
+                  id={`meta-tplname-${cafe.id}`}
+                  type="text"
+                  placeholder="e.g. cafe_offer or hello_world"
+                  value={defaultTemplateName}
+                  onChange={(e) => setDefaultTemplateName(e.target.value)}
+                  style={{ width: '100%', fontFamily: 'monospace', fontSize: '0.82rem' }}
+                />
+              </div>
+              <div>
+                <label className="field-label" htmlFor={`meta-tpllang-${cafe.id}`}>Template Language</label>
+                <input
+                  id={`meta-tpllang-${cafe.id}`}
+                  type="text"
+                  placeholder="en_US"
+                  value={defaultTemplateLanguage}
+                  onChange={(e) => setDefaultTemplateLanguage(e.target.value)}
+                  style={{ width: '100%', fontFamily: 'monospace', fontSize: '0.82rem' }}
+                />
+              </div>
+              <div>
+                <label className="field-label" htmlFor={`meta-tplparam-${cafe.id}`}>Template Body Variables</label>
+                <select
+                  id={`meta-tplparam-${cafe.id}`}
+                  value={defaultTemplateParamMode}
+                  onChange={(e) => setDefaultTemplateParamMode(e.target.value === 'none' ? 'none' : 'single_body')}
+                  style={{ width: '100%' }}
+                >
+                  <option value="single_body">Pass offer text as {'{{1}}'}</option>
+                  <option value="none">No variables (static template)</option>
+                </select>
+              </div>
+            </div>
+
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '12px', gap: '10px', flexWrap: 'wrap' }}>
               <span className="muted" style={{ fontSize: '0.75rem' }}>
                 Secrets are stored server-side only (never returned to the browser) and verify <code>X-Hub-Signature-256</code> on every webhook POST.
               </span>
-              <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
-                {saving ? 'Saving...' : 'Save Meta Settings'}
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleVerifyPhone}
+                  disabled={verifying || !config.canSendOutbound}
+                >
+                  {verifying ? 'Checking...' : 'Verify Phone & Token'}
+                </button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
+                  {saving ? 'Saving...' : 'Save Meta Settings'}
+                </button>
+              </div>
             </div>
           </form>
+
+          {verifyResult && (
+            <div
+              className="subcard"
+              role={verifyResult.ok ? 'status' : 'alert'}
+              style={{
+                marginTop: '12px',
+                fontSize: '0.8rem',
+                borderColor: verifyResult.ok ? '#10b981' : '#ef4444',
+                color: verifyResult.ok ? '#047857' : '#b91c1c'
+              }}
+            >
+              {verifyResult.ok ? (
+                <div>
+                  <strong>Connected to Meta:</strong> {verifyResult.verifiedName || 'Unnamed'} ({verifyResult.displayPhoneNumber || 'No number'}) &bull; Quality: {verifyResult.qualityRating || 'UNKNOWN'} &bull; Verification: {verifyResult.codeVerificationStatus || 'UNKNOWN'}
+                  {verifyResult.messagingLimitTier ? ` • Tier: ${verifyResult.messagingLimitTier}` : ''}
+                </div>
+              ) : (
+                <div>
+                  <strong>Meta check failed{verifyResult.errorCode ? ` (#${verifyResult.errorCode})` : ''}:</strong> {verifyResult.error}
+                </div>
+              )}
+            </div>
+          )}
+
+          {config.canSendOutbound && (
+            <form onSubmit={handleSendTest} className="divider" style={{ marginTop: '14px', paddingTop: '14px' }}>
+              <div style={{ fontSize: '0.88rem', fontWeight: 600, marginBottom: '8px' }}>
+                Send Test WhatsApp Message from {cafe.name}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px', alignItems: 'end' }}>
+                <div>
+                  <label className="field-label" htmlFor={`meta-test-to-${cafe.id}`}>Your WhatsApp Number</label>
+                  <input
+                    id={`meta-test-to-${cafe.id}`}
+                    type="tel"
+                    placeholder="10-digit mobile (e.g. 9876543210)"
+                    value={testTo}
+                    onChange={(e) => setTestTo(e.target.value)}
+                    required
+                    style={{ width: '100%' }}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor={`meta-test-mode-${cafe.id}`}>Test Mode</label>
+                  <select
+                    id={`meta-test-mode-${cafe.id}`}
+                    value={testMode}
+                    onChange={(e) => setTestMode(e.target.value === 'text' ? 'text' : 'template')}
+                    style={{ width: '100%' }}
+                  >
+                    <option value="template">Template (recommended first test)</option>
+                    <option value="text">Free-form Text (24h reply window)</option>
+                  </select>
+                </div>
+                {testMode === 'template' ? (
+                  <div>
+                    <label className="field-label" htmlFor={`meta-test-tpl-${cafe.id}`}>Template Name</label>
+                    <input
+                      id={`meta-test-tpl-${cafe.id}`}
+                      type="text"
+                      placeholder="hello_world"
+                      value={testTemplateName}
+                      onChange={(e) => setTestTemplateName(e.target.value)}
+                      style={{ width: '100%', fontFamily: 'monospace', fontSize: '0.82rem' }}
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="field-label" htmlFor={`meta-test-msg-${cafe.id}`}>Test Text</label>
+                    <input
+                      id={`meta-test-msg-${cafe.id}`}
+                      type="text"
+                      placeholder={`Hello from ${cafe.name}!`}
+                      value={testMessage}
+                      onChange={(e) => setTestMessage(e.target.value)}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                )}
+                <div>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={testing || !testTo.trim()} style={{ width: '100%' }}>
+                    {testing ? 'Sending test...' : 'Send Test Message'}
+                  </button>
+                </div>
+              </div>
+              {testNotice && (
+                <div className="subcard" style={{ marginTop: '10px', borderColor: '#10b981', color: '#047857', fontSize: '0.78rem' }}>
+                  {testNotice}
+                </div>
+              )}
+              {testError && (
+                <div className="subcard" role="alert" style={{ marginTop: '10px', borderColor: '#ef4444', color: '#b91c1c', fontSize: '0.78rem' }}>
+                  {testError}
+                </div>
+              )}
+            </form>
+          )}
 
           <div className="divider" style={{ marginTop: '14px', paddingTop: '12px' }}>
             <div style={{ fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
               Steps for {cafe.name}&apos;s Meta App Dashboard
             </div>
             <ol className="muted" style={{ margin: 0, paddingLeft: '18px', fontSize: '0.78rem', lineHeight: 1.55 }}>
-              <li>Save the café&apos;s <strong>Meta App Secret</strong> above (from <strong>App Settings → Basic</strong>).</li>
-              <li>Open <strong>WhatsApp → Configuration → Webhook → Edit</strong> in Meta.</li>
-              <li>Paste the <strong>Callback URL</strong> and <strong>Verify Token</strong> above, then click <strong>Verify and save</strong>.</li>
-              <li>Click <strong>Manage</strong> under Webhook fields and subscribe to <strong>messages</strong>.</li>
+              <li>Save the café&apos;s <strong>Phone Number ID</strong>, <strong>Meta App Secret</strong>, and a <strong>Permanent System User Access Token</strong> (with <code>whatsapp_business_messaging</code> permission) above.</li>
+              <li>Click <strong>Verify Phone &amp; Token</strong> to confirm the token is active and not expired.</li>
+              <li>Open <strong>WhatsApp → Configuration → Webhook → Edit</strong> in Meta, paste the <strong>Callback URL</strong> &amp; <strong>Verify Token</strong>, click <strong>Verify and save</strong>, and subscribe to <strong>messages</strong>.</li>
+              <li>For campaigns to customers who haven&apos;t messaged you in the last 24 hours, approve a Meta Message Template (e.g. Marketing template with <code>{'{{1}}'}</code> body variable), enter its name above, and send a test message first.</li>
             </ol>
           </div>
 

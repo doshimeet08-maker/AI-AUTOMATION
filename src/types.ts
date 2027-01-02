@@ -57,6 +57,12 @@ export interface CampaignMessage {
   costInr: number;
   body: string;
   createdAt: string;
+  deliveryStatus?: 'sent' | 'delivered' | 'read' | 'failed' | 'queued';
+  waMessageId?: string;
+  deliveryError?: string;
+  deliveryUpdatedAt?: string;
+  sendMode?: 'template' | 'text';
+  templateName?: string;
 }
 
 export interface PythonAnalyticsReport {

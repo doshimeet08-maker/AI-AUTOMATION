@@ -1510,65 +1510,58 @@ export default function App() {
 
     setBusy(true);
     setErrorMsg(null);
+    setBannerMsg(null);
     try {
-      const nowIso = new Date().toISOString();
-      const couponTriggerType: CouponRecord['triggerType'] =
-        triggerType === 'verification' ? 'welcome' : triggerType;
-      const CHUNK_SIZE = 8;
-
-      for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
-        const chunk = targets.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        for (const c of chunk) {
-          const body = buildBody(c, targetCafe.name).slice(0, 500);
-          batch.update(doc(db, 'customers', c.id), {
-            activeOffer: body,
-            offerRedeemed: false
-          });
-          const msgRef = doc(collection(db, 'messages'));
-          batch.set(msgRef, {
-            ownerId: targetCafe.ownerId,
-            ownerEmail: targetCafe.ownerEmail,
-            cafeId: targetCafe.id,
+      const idToken = await u.getIdToken();
+      const res = await fetch(`/api/cafes/${encodeURIComponent(targetCafe.id)}/whatsapp/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          campaignName: label,
+          triggerType,
+          recipients: targets.map((c) => ({
             customerId: c.id,
-            customerName: c.name.slice(0, 80),
-            loyaltyId: c.loyaltyId,
-            category: 'Marketing',
-            triggerType,
-            costInr: 0.86,
-            body,
-            createdAt: nowIso
-          });
-          const couponRef = doc(collection(db, 'coupons'));
-          batch.set(couponRef, {
-            ownerId: targetCafe.ownerId,
-            ownerEmail: targetCafe.ownerEmail,
-            cafeId: targetCafe.id,
-            customerId: c.id,
-            customerName: c.name.slice(0, 80),
-            loyaltyId: c.loyaltyId,
-            campaignName: label.slice(0, 80),
-            triggerType: couponTriggerType,
-            offerText: body,
-            discountValueInr: parseFlatDiscountInr(body),
-            msgCostInr: 0.86,
-            status: 'issued',
-            issuedAt: nowIso,
-            redeemedAt: '',
-            redeemedVisitId: '',
-            redeemedBillInr: 0
-          });
-        }
-        await batch.commit();
+            body: buildBody(c, targetCafe.name).slice(0, 500)
+          }))
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(
+          data.error ||
+            `Failed to send WhatsApp campaign for ${targetCafe.name}. Check Meta App Setup below.`
+        );
+        return;
       }
 
-      setBannerMsg(
-        `AI queued ${targets.length} "${label}" WhatsApp offer${
-          targets.length > 1 ? 's' : ''
-        } & coupon${targets.length > 1 ? 's' : ''} for ${targetCafe.name} (est. ₹${(targets.length * 0.86).toFixed(2)}).`
-      );
+      const sent = Number(data.sentCount || 0);
+      const failed = Number(data.failedCount || 0);
+      const skipped = Number(data.skippedCount || 0);
+      const estCost = Number(data.estCostInr || 0);
+      const firstErr = Array.isArray(data.results)
+        ? data.results.find((r: { ok?: boolean; error?: string }) => r && r.ok === false)?.error
+        : '';
+
+      if (sent > 0 && failed === 0) {
+        setBannerMsg(
+          `Sent ${sent} "${label}" WhatsApp message${sent > 1 ? 's' : ''} for ${targetCafe.name} (est. ₹${estCost.toFixed(2)})${skipped > 0 ? ` • ${skipped} skipped` : ''}.`
+        );
+      } else if (sent > 0 && failed > 0) {
+        setBannerMsg(
+          `Sent ${sent} and failed ${failed} "${label}" WhatsApp message(s) for ${targetCafe.name} (est. ₹${estCost.toFixed(2)}).${firstErr ? ` First error: ${firstErr}` : ''}`
+        );
+      } else if (failed > 0) {
+        setErrorMsg(
+          `Failed to send ${failed} WhatsApp message(s) for ${targetCafe.name}.${firstErr ? ` Meta error: ${firstErr}` : ''}`
+        );
+      } else {
+        setBannerMsg(`No eligible opted-in customers received "${label}" in ${targetCafe.name}.`);
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to run AI trigger.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to send WhatsApp campaign.');
     } finally {
       setBusy(false);
     }
@@ -1576,7 +1569,15 @@ export default function App() {
 
   const totalVisits = useMemo(() => cafeCustomers.reduce((s, c) => s + c.visits, 0), [cafeCustomers]);
   const totalRevenue = useMemo(() => cafeCustomers.reduce((s, c) => s + c.totalSpentInr, 0), [cafeCustomers]);
-  const totalWaCost = useMemo(() => cafeMessages.reduce((s, m) => s + (m.category === 'Marketing' ? 0.86 : 0.11), 0), [cafeMessages]);
+  const totalWaCost = useMemo(
+    () =>
+      cafeMessages.reduce(
+        (s, m) =>
+          s + (m.deliveryStatus === 'failed' ? 0 : typeof m.costInr === 'number' ? m.costInr : m.category === 'Marketing' ? 0.86 : 0.11),
+        0
+      ),
+    [cafeMessages]
+  );
 
   if (!user || showLanding) {
     return (
@@ -1595,7 +1596,11 @@ export default function App() {
   const userInitials = (user?.email || 'AO').slice(0, 2).toUpperCase();
   const activeCafeCount = cafes.filter((c) => c.status === 'active').length;
   const totalNetworkRevenue = customers.reduce((s, c) => s + c.totalSpentInr, 0);
-  const totalNetworkWaCost = messages.reduce((s, m) => s + (m.category === 'Marketing' ? 0.86 : 0.11), 0);
+  const totalNetworkWaCost = messages.reduce(
+    (s, m) =>
+      s + (m.deliveryStatus === 'failed' ? 0 : typeof m.costInr === 'number' ? m.costInr : m.category === 'Marketing' ? 0.86 : 0.11),
+    0
+  );
   const maxCafeMsgs = Math.max(
     1,
     ...cafes.map((c) => messages.filter((m) => m.cafeId === c.id).length)
@@ -4235,15 +4240,43 @@ export default function App() {
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {cafeMessages.slice(0, 12).map((m) => (
-                      <div key={m.id} className="subcard" style={{ padding: '10px 12px', fontSize: '0.8rem' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
-                          <strong>{m.customerName} (#{m.loyaltyId})</strong>
-                          <span className="muted tabular">{m.category} &bull; &#8377;{(m.category === 'Marketing' ? 0.86 : 0.11).toFixed(2)}</span>
+                    {cafeMessages.slice(0, 12).map((m) => {
+                      const status = m.deliveryStatus || 'queued';
+                      const cost = status === 'failed' ? 0 : typeof m.costInr === 'number' ? m.costInr : m.category === 'Marketing' ? 0.86 : 0.11;
+                      const badgeCls =
+                        status === 'read' || status === 'delivered' || status === 'sent'
+                          ? 'badge badge-success'
+                          : status === 'failed'
+                            ? 'badge badge-danger'
+                            : 'badge badge-neutral';
+                      const statusLabel =
+                        status === 'read'
+                          ? 'Read'
+                          : status === 'delivered'
+                            ? 'Delivered'
+                            : status === 'sent'
+                              ? 'Sent'
+                              : status === 'failed'
+                                ? 'Failed'
+                                : 'Logged only';
+                      return (
+                        <div key={m.id} className="subcard" style={{ padding: '10px 12px', fontSize: '0.8rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '3px' }}>
+                            <strong>{m.customerName} (#{m.loyaltyId})</strong>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span className={badgeCls} style={{ fontSize: '0.7rem' }}>{statusLabel}</span>
+                              <span className="muted tabular">{m.category} &bull; &#8377;{cost.toFixed(2)}</span>
+                            </div>
+                          </div>
+                          <div className="muted">{m.body}</div>
+                          {status === 'failed' && m.deliveryError && (
+                            <div style={{ marginTop: '4px', fontSize: '0.74rem', color: '#b91c1c' }}>
+                              Meta error: {m.deliveryError}
+                            </div>
+                          )}
                         </div>
-                        <div className="muted">{m.body}</div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
